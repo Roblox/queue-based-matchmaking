@@ -1,0 +1,19 @@
+{
+  "run": "${configFolder}/allTests-runner.lua",
+  "load": {
+    "place": "$configDir/../dev.rbxp",
+    "asRobloxScript": true
+  },
+  "coverage.includes": [
+    "src"
+  ],
+  "coverage.excludes": [
+    "src/init.lua",
+    ".server.lua$",
+    ".client.lua$",
+    ".story.lua$",
+    ".storybook.lua$"
+	],
+  "headlessRenderer": true,
+  "virtualInput": true
+}

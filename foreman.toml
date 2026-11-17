@@ -1,0 +1,6 @@
+[tools]
+lest = { source = "Roblox/lest", version = "3.x.x" }
+rbx-aged-cli = { source = "Roblox/rbx-aged-tool", version = "5.x.x" }
+rotrieve = { source = "Roblox/rotriever", version = "0.5.x" }
+selene = { source = "kampfkarren/selene", version = "0.21.1" }
+stylua = { source = "JohnnyMorganz/StyLua", version = "0.14.3" }

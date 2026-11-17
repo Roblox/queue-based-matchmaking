@@ -1,0 +1,21 @@
+# Scripts
+/build
+
+# Rotriever
+/Packages/**
+!/Packages/.robloxrc
+
+# Rojo
+/*.rbxm*
+/*.rbxl*
+*.rbxl*.lock
+
+# Selene
+roblox.toml
+
+# Other
+.DS_Store
+.vscode/
+*.sublime-project
+*.sublime-workspace
+*.log
