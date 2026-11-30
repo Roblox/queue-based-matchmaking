@@ -1,9 +1,0 @@
-{
-  "fileVersion": 1,
-  "instanceHierarchy": {
-    "name": "DevModuleTemplate",
-    "tree": {
-      "$path": "src"
-    }
-  }
-}

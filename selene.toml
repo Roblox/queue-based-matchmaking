@@ -1,4 +1,0 @@
-std = "roblox+testez"
-
-[rules]
-roblox_incorrect_roact_usage = "deny"
