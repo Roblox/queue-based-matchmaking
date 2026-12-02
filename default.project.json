@@ -1,0 +1,6 @@
+{
+  "name": "QueueBasedMatchmaking",
+  "tree": {
+    "$path": "src"
+  }
+}

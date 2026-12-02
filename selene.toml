@@ -1,0 +1,7 @@
+std = "roblox+luau-extras"
+
+exclude = [
+    "Packages/**",
+    "ServerPackages/**",
+    "DevPackages/**",
+]

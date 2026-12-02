@@ -1,0 +1,86 @@
+--!strict
+-- Copyright 2026 Roblox Corporation
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy
+-- of this software and associated documentation files (the "Software"), to deal
+-- in the Software without restriction, including without limitation the rights
+-- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-- copies of the Software, and to permit persons to whom the Software is
+-- furnished to do so, subject to the following conditions:
+--
+-- The above copyright notice and this permission notice shall be included in all
+-- copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-- SOFTWARE.
+
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local JestGlobals = require(ReplicatedStorage.DevPackages.JestGlobals)
+local MatchResults = require(ReplicatedStorage.QueueBasedMatchmaking.MatchResults)
+local fakes = require(script.Parent.fakes)
+
+local describe = JestGlobals.describe
+local expect = JestGlobals.expect
+local it = JestGlobals.it
+
+local function newResults(warnings)
+	local logger = {
+		Info = function() end,
+		Warn = function(_, message)
+			table.insert(warnings, message)
+		end,
+	}
+	return MatchResults.new("pool", fakes.newCloud().MemoryStoreService, HttpService, logger :: any)
+end
+
+local function newMatch(index: number, dataBytes: number)
+	return {
+		matchId = `match-{index}`,
+		ticketIds = { `ticket-{index}` },
+		matchData = { s = string.rep("x", dataBytes) },
+	}
+end
+
+describe("MatchResults", function()
+	-- Reads back every partition writeAsync reports as written.
+	local function readBack(results, written)
+		local matchIds = {}
+		for _, partition in written do
+			for _, match in results:getPartitionAsync(1, 1, partition.partitionNumber) do
+				table.insert(matchIds, match.matchId)
+			end
+		end
+		table.sort(matchIds)
+		return matchIds
+	end
+
+	it("stores every match of a busy tick so lobbies can read it back", function()
+		local warnings = {}
+		local results = newResults(warnings)
+		local matches, expected = {}, {}
+		for index = 1, 100 do
+			table.insert(matches, newMatch(index, 1000))
+			table.insert(expected, `match-{index}`)
+		end
+		table.sort(expected)
+
+		local matchIds = readBack(results, results:writeAsync(1, 1, matches))
+		expect(matchIds).toEqual(expected)
+		expect(warnings).toEqual({})
+	end)
+
+	it("drops a match too big to store, says why, and stores the rest", function()
+		local warnings = {}
+		local results = newResults(warnings)
+
+		local matchIds = readBack(results, results:writeAsync(1, 1, { newMatch(1, 40 * 1024), newMatch(2, 10) }))
+		expect(matchIds).toEqual({ "match-2" })
+		expect(warnings).toEqual({ "dropping match match-1: it doesn't fit in one 32KB partition" })
+	end)
+end)

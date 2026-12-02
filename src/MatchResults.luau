@@ -1,0 +1,139 @@
+--!strict
+-- Copyright 2026 Roblox Corporation
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy
+-- of this software and associated documentation files (the "Software"), to deal
+-- in the Software without restriction, including without limitation the rights
+-- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-- copies of the Software, and to permit persons to whom the Software is
+-- furnished to do so, subject to the following conditions:
+--
+-- The above copyright notice and this permission notice shall be included in all
+-- copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-- SOFTWARE.
+
+-- Partitioned so receivers read only the partitions their notification's bloom filter points to.
+
+local Constants = require(script.Parent.Constants)
+local Services = require(script.Parent.Services)
+local Types = require(script.Parent.Types)
+local Utils = require(script.Parent.Utils)
+
+local EXPIRATION_SECONDS = 5 * 60
+
+local MatchResults = {}
+MatchResults.__index = MatchResults
+
+export type MatchResults = typeof(setmetatable(
+	{} :: {
+		poolName: string,
+		memoryStoreService: MemoryStoreService,
+		httpService: HttpService,
+		logger: Services.Logger,
+	},
+	MatchResults
+))
+
+function MatchResults.new(
+	poolName: string,
+	memoryStoreService: MemoryStoreService,
+	httpService: HttpService,
+	logger: Services.Logger
+): MatchResults
+	return setmetatable({
+		poolName = poolName,
+		memoryStoreService = memoryStoreService,
+		httpService = httpService,
+		logger = logger,
+	}, MatchResults)
+end
+
+local function getResultMap(self: MatchResults, era: number, gen: number): MemoryStoreHashMap
+	return self.memoryStoreService:GetHashMap(`mm_match_{self.poolName}_{era}_{gen}`)
+end
+
+local function partitionMatches(self: MatchResults, matches: { Types.Match }): ({ Types.Partition }, { Types.Match })
+	local emptyPartitionBytes = Utils.getJsonBytes({ m = {} }, self.httpService)
+	local partitions: { Types.Partition } = {}
+	local oversized = {}
+	local bytes = 0
+	for _, match in matches do
+		local matchBytes = Utils.getJsonBytes(match, self.httpService)
+		local current = partitions[#partitions]
+		if emptyPartitionBytes + matchBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
+			table.insert(oversized, match)
+		elseif current and bytes + 1 + matchBytes <= Constants.MAX_MEMORY_STORE_VALUE_BYTES then
+			table.insert(current.matches, match)
+			bytes += 1 + matchBytes
+		else
+			table.insert(partitions, { partitionNumber = #partitions + 1, matches = { match } })
+			bytes = emptyPartitionBytes + matchBytes
+		end
+	end
+	return partitions, oversized
+end
+
+local function writePartitionAsync(self: MatchResults, era: number, gen: number, partition: Types.Partition)
+	-- m: matches
+	getResultMap(self, era, gen):SetAsync(
+		tostring(partition.partitionNumber),
+		{ m = partition.matches },
+		EXPIRATION_SECONDS
+	)
+end
+
+-- Returns only the partitions that were written. Tickets in the other matches stay in the pool.
+function MatchResults.writeAsync(
+	self: MatchResults,
+	era: number,
+	gen: number,
+	matches: { Types.Match }
+): { Types.Partition }
+	local partitions, oversized = partitionMatches(self, matches)
+	for _, match in oversized do
+		self.logger:Warn(`dropping match {match.matchId}: it doesn't fit in one 32KB partition`)
+	end
+	local tasks = {}
+	for _, partition in partitions do
+		table.insert(tasks, function()
+			writePartitionAsync(self, era, gen, partition)
+		end)
+	end
+	local written = {}
+	for index, result in Utils.runAllAsync(tasks) do
+		local partition = partitions[index]
+		if result.ok then
+			table.insert(written, partition)
+		else
+			self.logger:Warn(
+				`failed to write partition {partition.partitionNumber} for era {era}, gen {gen}: {result.result}`
+			)
+		end
+	end
+	if #partitions > 0 then
+		self.logger:Info(`wrote {#written} of {#partitions} partitions for era {era}, gen {gen}`)
+	end
+	return written
+end
+
+function MatchResults.getPartitionAsync(
+	self: MatchResults,
+	era: number,
+	gen: number,
+	partitionNumber: number
+): { Types.Match }
+	local value = getResultMap(self, era, gen):GetAsync(tostring(partitionNumber))
+	if value == nil then
+		error(`match partition {partitionNumber} for era {era}, gen {gen} not found`)
+	end
+	return value.m
+end
+
+return MatchResults

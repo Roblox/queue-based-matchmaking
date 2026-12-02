@@ -1,0 +1,17 @@
+Packages/
+ServerPackages/
+DevPackages/
+
+# --- LEAVE THIS IN YOUR PACKAGES REPO ---
+wally.lock
+
+# Toolchain and editor artifacts
+.vscode/
+.rokit/
+sourcemap.json
+globalTypes.d.luau
+*.roblox.json
+
+# Built from test.project.json. Do not commit.
+tests.rbxl
+tests.rbxl.lock
