@@ -1,0 +1,31 @@
+[package]
+name = "roblox/queue-based-matchmaking"
+description = "Queue-based matchmaking for Roblox experiences."
+version = "0.1.0"
+license = "MIT"
+authors = ["Roblox <noreply@roblox.com>"]
+realm = "server"
+registry = "https://github.com/UpliftGames/wally-index"
+
+exclude = [
+    "docs",
+    "docs/**",
+    "test",
+    "test/**",
+    "**/*.spec.luau",
+    "**/*.test.luau",
+    "DevPackages",
+    "DevPackages/**",
+    "rokit.toml",
+    "selene.toml",
+    "luau-extras.yml",
+    "stylua.toml",
+    ".gitignore",
+    ".styluaignore",
+]
+
+[dependencies]
+
+[dev-dependencies]
+Jest = "roblox/jest@=3.21.0"
+JestGlobals = "roblox/jest-globals@=3.21.0"

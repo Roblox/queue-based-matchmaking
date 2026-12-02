@@ -1,0 +1,22 @@
+{
+  "name": "QueueBasedMatchmakingTests",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "DevPackages": {
+        "$path": "DevPackages"
+      },
+      "QueueBasedMatchmaking": {
+        "$path": "src"
+      },
+      "Tests": {
+        "$path": "test"
+      }
+    },
+    "ServerScriptService": {
+      "$properties": {
+        "LoadStringEnabled": true
+      }
+    }
+  }
+}

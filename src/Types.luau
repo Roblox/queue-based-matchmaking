@@ -1,0 +1,152 @@
+--!strict
+-- Copyright 2026 Roblox Corporation
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy
+-- of this software and associated documentation files (the "Software"), to deal
+-- in the Software without restriction, including without limitation the rights
+-- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-- copies of the Software, and to permit persons to whom the Software is
+-- furnished to do so, subject to the following conditions:
+--
+-- The above copyright notice and this permission notice shall be included in all
+-- copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-- SOFTWARE.
+
+export type Ticket = {
+	id: string,
+	createdAtMs: number,
+	durationSeconds: number,
+	data: { [string]: any },
+}
+
+export type PoolTicket = {
+	ticket: Ticket,
+	lobbyId: string,
+}
+
+export type MatchProposal = {
+	tickets: { Ticket },
+	matchData: { [string]: any },
+}
+
+export type Match = {
+	matchId: string,
+	ticketIds: { string },
+	matchData: { [string]: any },
+}
+
+export type MatchFunction = (live: { Ticket }) -> { MatchProposal }
+
+export type FailureReason = "Expired" | "Removed"
+
+export type LogLevel = "Info" | "Warn" | "None"
+
+export type MatchmakerOptions = {
+	matchFunction: MatchFunction,
+	onMatchFound: ((match: Match, ticketsInLobby: { Ticket }) -> ())?,
+	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
+	tickIntervalSeconds: number?,
+	ticketDurationSeconds: number?,
+	logLevel: LogLevel?,
+}
+
+export type Options = {
+	matchFunction: MatchFunction,
+	onMatchFound: ((match: Match, ticketsInLobby: { Ticket }) -> ())?,
+	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
+	tickIntervalSeconds: number,
+	ticketDurationSeconds: number,
+	logLevel: LogLevel,
+}
+
+export type Stats = {
+	lobbyCount: number,
+	ticketCount: number,
+	ticketsEnqueuedPerSecond: number?,
+}
+
+export type Matchmaker = {
+	addToPoolAsync: (self: Matchmaker, data: { [string]: any }?) -> Ticket,
+	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> boolean,
+	getStats: (self: Matchmaker) -> Stats?,
+	unregisterAsync: (self: Matchmaker) -> (),
+}
+
+-- Types stored in MemoryStore or sent on MessagingService use one-letter keys to save bytes.
+
+--[[
+	Orders notifications. era counts leader terms, gen counts ticks within a term, and messageNumber
+	counts a tick's messages on one shard, starting at 1. Heartbeats use messageNumber 0.
+--]]
+export type MessageKey = {
+	e: number, -- era
+	g: number, -- gen
+	n: number, -- messageNumber
+}
+
+export type ShardCursor = {
+	s: number, -- shard
+	k: MessageKey, -- key: the shard's last message key
+}
+
+export type MatchNotification = {
+	t: "Match", -- type
+	k: MessageKey, -- key
+	-- previousKey: the shard's last key before this gen, so a receiver can find messages it missed.
+	p: MessageKey?,
+	f: number, -- firstPartition
+	l: number, -- lastPartition
+	i: number, -- ingestShardCount
+	-- bloom: Base64 bloom filter of "{lobbyId}/{partitionNumber}" for each lobby with a match in that partition.
+	b: string,
+}
+
+export type Heartbeat = {
+	t: "Heartbeat", -- type
+	k: MessageKey, -- key
+	c: { ShardCursor }, -- cursors
+	-- stats: only heartbeats carry stats, so match messages have more room for the bloom.
+	s: Stats,
+	i: number, -- ingestShardCount
+	-- isReleased: the leader stepped down, so another server can take over without waiting out the lease.
+	r: boolean,
+}
+
+export type Notification = MatchNotification | Heartbeat
+
+export type TicketAdd = {
+	t: "TicketAdd", -- type
+	a: Ticket, -- ticket
+	o: string, -- lobbyId
+}
+
+-- Requeues a server's tickets for a new leader.
+export type TicketAddBatch = {
+	t: "TicketAddBatch", -- type
+	a: { Ticket }, -- tickets
+	o: string, -- lobbyId
+}
+
+export type TicketRemoval = {
+	t: "TicketRemoval", -- type
+	r: string, -- ticketId
+	-- expiresAtMs: when the removed ticket expires, so the removal outlives the ticket's add.
+	e: number,
+}
+
+export type IngestEvent = TicketAdd | TicketAddBatch | TicketRemoval
+
+-- A chunk of a tick's matches that fits in one MemoryStore value.
+export type Partition = {
+	partitionNumber: number,
+	matches: { Match },
+}
+
+return {}
