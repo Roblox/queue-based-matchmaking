@@ -40,10 +40,13 @@ type HistoryEntry = {
 	m: { string }, -- matched ticket ids
 	c: { Types.ShardCursor }?, -- cursors
 	i: number?, -- ingestShardCount
+	u: number, -- untilMs: when the last of the matched tickets expires
 }
 
 export type History = {
 	ticketIds: { string },
+	-- When the last loaded ticket expires.
+	untilMs: number,
 	cursors: { Types.ShardCursor }?,
 	ingestShardCount: number?,
 }
@@ -53,6 +56,7 @@ export type MatchHistory = typeof(setmetatable(
 		map: MemoryStoreSortedMap,
 		lastIngestShardCount: number?,
 		httpService: HttpService,
+		dateTime: typeof(DateTime),
 		logger: Services.Logger,
 	},
 	MatchHistory
@@ -62,12 +66,14 @@ function MatchHistory.new(
 	poolName: string,
 	memoryStoreService: MemoryStoreService,
 	httpService: HttpService,
+	dateTime: typeof(DateTime),
 	logger: Services.Logger
 ): MatchHistory
 	return setmetatable({
 		map = memoryStoreService:GetSortedMap(`mm_history_{poolName}`),
 		lastIngestShardCount = nil,
 		httpService = httpService,
+		dateTime = dateTime,
 		logger = logger,
 	}, MatchHistory)
 end
@@ -76,15 +82,16 @@ local function pack(
 	self: MatchHistory,
 	ticketIds: { string },
 	cursors: { Types.ShardCursor },
-	ingestShardCount: number
+	ingestShardCount: number,
+	untilMs: number
 ): { HistoryEntry }
-	local entry: HistoryEntry = { m = {} }
+	local entry: HistoryEntry = { m = {}, u = untilMs }
 	local entries: { HistoryEntry } = { entry }
 	local bytes = Utils.getJsonBytes(entry, self.httpService)
 	for _, ticketId in ticketIds do
 		local idBytes = Utils.getJsonBytes({ ticketId }, self.httpService) - 1
 		if bytes + idBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
-			entry = { m = {} } :: HistoryEntry
+			entry = { m = {}, u = untilMs } :: HistoryEntry
 			table.insert(entries, entry)
 			bytes = Utils.getJsonBytes(entry, self.httpService)
 		end
@@ -95,6 +102,7 @@ local function pack(
 		m = entry.m,
 		c = if #cursors > 0 then cursors else nil,
 		i = ingestShardCount,
+		u = untilMs,
 	}
 	if Utils.getJsonBytes(last, self.httpService) > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 		last.m = {}
@@ -112,14 +120,16 @@ function MatchHistory.writeAsync(
 	ticketIds: { string },
 	cursors: { Types.ShardCursor },
 	ingestShardCount: number,
-	expirationSeconds: number
+	untilMs: number
 )
 	-- Cursors only move when something matched, so this tick has nothing new to record.
 	if #ticketIds == 0 and ingestShardCount == self.lastIngestShardCount then
 		return
 	end
+	local nowMs = self.dateTime.now().UnixTimestampMillis
+	local expirationSeconds = math.max(math.ceil((untilMs - nowMs) / 1000), 1)
 	local tasks = {}
-	for entryNumber, entry in pack(self, ticketIds, cursors, ingestShardCount) do
+	for entryNumber, entry in pack(self, ticketIds, cursors, ingestShardCount, untilMs) do
 		local key = getEntryKey(era, gen, entryNumber)
 		table.insert(tasks, function()
 			self.map:SetAsync(key, entry, expirationSeconds)
@@ -140,6 +150,7 @@ end
 
 function MatchHistory.loadAsync(self: MatchHistory): History
 	local ticketIds = {}
+	local untilMs = 0
 	local cursors: { Types.ShardCursor }? = nil
 	local ingestShardCount: number? = nil
 	local upper: { key: string }? = nil
@@ -148,6 +159,7 @@ function MatchHistory.loadAsync(self: MatchHistory): History
 		for _, item in items do
 			local entry: HistoryEntry = item.value
 			table.move(entry.m, 1, #entry.m, #ticketIds + 1, ticketIds)
+			untilMs = math.max(untilMs, entry.u)
 			if cursors == nil and entry.c then
 				cursors = entry.c
 			end
@@ -164,7 +176,7 @@ function MatchHistory.loadAsync(self: MatchHistory): History
 		local oldest = items[#items]
 		upper = { key = oldest.key }
 	end
-	return { ticketIds = ticketIds, cursors = cursors, ingestShardCount = ingestShardCount }
+	return { ticketIds = ticketIds, untilMs = untilMs, cursors = cursors, ingestShardCount = ingestShardCount }
 end
 
 return MatchHistory

@@ -80,7 +80,7 @@ function Leader.new(
 		options = options,
 		ingest = ingest,
 		election = election,
-		pool = Pool.new(options),
+		pool = Pool.new(),
 		results = results,
 		publisher = publisher,
 		history = history,
@@ -115,12 +115,12 @@ local function bootstrapAsync(self: Leader, era: number)
 		return self.history:loadAsync()
 	end, HISTORY_LOAD_ATTEMPTS, HISTORY_LOAD_RETRY_DELAY_SECONDS)
 	local nowMs = self.dateTime.now().UnixTimestampMillis
-	self.pool = Pool.new(self.options)
+	self.pool = Pool.new()
 	self.ingest:reset(
 		if history.ingestShardCount then { shardCount = history.ingestShardCount, createdAtMs = nowMs } else nil
 	)
 	for _, ticketId in history.ticketIds do
-		self.pool:remove(ticketId, nowMs)
+		self.pool:remove(ticketId, history.untilMs)
 	end
 	self.publisher:restoreCursors(history.cursors or {})
 	self.ledEra = era
@@ -258,19 +258,18 @@ local function tryCommitAsync(
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	local historyUntilMs = nowMs + self.options.ticketDurationSeconds * 1000
 	for _, ticketId in matchedTicketIds do
-		local poolTicket = self.pool:remove(ticketId, nowMs)
-		if poolTicket then
-			historyUntilMs =
-				math.max(historyUntilMs, poolTicket.ticket.createdAtMs + poolTicket.ticket.durationSeconds * 1000)
-		end
+		-- validateProposal only accepts tickets in the pool.
+		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
+		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
+		self.pool:remove(ticketId, expiresAtMs)
+		historyUntilMs = math.max(historyUntilMs, expiresAtMs)
 	end
-	local historySeconds = math.ceil((historyUntilMs - nowMs) / 1000)
 	local results = Utils.runAllAsync({
 		function()
 			self.publisher:publishAsync(plan)
 		end,
 		function()
-			self.history:writeAsync(era, gen, matchedTicketIds, plan.cursors, shardCount, historySeconds)
+			self.history:writeAsync(era, gen, matchedTicketIds, plan.cursors, shardCount, historyUntilMs)
 		end,
 	})
 	for _, result in results do
@@ -294,7 +293,7 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 				self.pool:add({ ticket = ticket, lobbyId = event.o }, nowMs)
 			end
 		else
-			self.pool:remove(event.r, nowMs)
+			self.pool:remove(event.r, event.e)
 		end
 	end
 	self.pool:expireTickets(nowMs)

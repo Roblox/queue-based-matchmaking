@@ -27,15 +27,13 @@ local describe = JestGlobals.describe
 local expect = JestGlobals.expect
 local it = JestGlobals.it
 
-local OPTIONS = { ticketDurationSeconds = 60 } :: any
-
 local function poolTicket(id: string)
 	return { ticket = { id = id, createdAtMs = 0, durationSeconds = 10, data = {} }, lobbyId = "a" }
 end
 
 describe("Pool", function()
 	it("adds a ticket once and freezes it", function()
-		local pool = Pool.new(OPTIONS)
+		local pool = Pool.new()
 		local entry = poolTicket("t")
 		expect(pool:add(entry, 0)).toBe("Added")
 		expect(pool:add(poolTicket("t"), 0)).toBe("Duplicate")
@@ -43,21 +41,21 @@ describe("Pool", function()
 	end)
 
 	it("rejects an expired ticket", function()
-		expect(Pool.new(OPTIONS):add(poolTicket("t"), 10000)).toBe("Expired")
+		expect(Pool.new():add(poolTicket("t"), 10000)).toBe("Expired")
 	end)
 
 	it("ignores an add after the ticket's removal until the ticket expires", function()
-		local pool = Pool.new(OPTIONS)
+		local pool = Pool.new()
 		pool:add(poolTicket("t"), 0)
-		expect(pool:remove("t", 0)).toEqual(expect.anything())
+		expect(pool:remove("t", 10000)).toEqual(expect.anything())
 		expect(pool:add(poolTicket("t"), 0)).toBe("Tombstoned")
 		pool:pruneTombstones(10000)
 		expect(pool:add(poolTicket("t"), 0)).toBe("Added")
 	end)
 
-	it("tombstones a removal that arrives before its add for the full ticket duration", function()
-		local pool = Pool.new(OPTIONS)
-		expect(pool:remove("t", 0)).toBeNil()
+	it("tombstones a removal that arrives before its add until the expiry it's given", function()
+		local pool = Pool.new()
+		expect(pool:remove("t", 60000)).toBeNil()
 		expect(pool:add(poolTicket("t"), 0)).toBe("Tombstoned")
 		pool:pruneTombstones(59999)
 		expect(pool:add(poolTicket("t"), 0)).toBe("Tombstoned")
@@ -66,7 +64,7 @@ describe("Pool", function()
 	end)
 
 	it("expires tickets past their duration", function()
-		local pool = Pool.new(OPTIONS)
+		local pool = Pool.new()
 		pool:add(poolTicket("t"), 0)
 		expect(#pool:expireTickets(9999)).toBe(0)
 		expect(#pool:expireTickets(10000)).toBe(1)

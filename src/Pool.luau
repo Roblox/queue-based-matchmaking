@@ -34,16 +34,14 @@ export type AddResult = "Added" | "Duplicate" | "Tombstoned" | "Expired"
 
 export type Pool = typeof(setmetatable(
 	{} :: {
-		options: Types.Options,
 		ticketById: { [string]: Types.PoolTicket },
 		tombstoneUntilMsByTicketId: { [string]: number },
 	},
 	Pool
 ))
 
-function Pool.new(options: Types.Options): Pool
+function Pool.new(): Pool
 	return setmetatable({
-		options = options,
 		ticketById = {},
 		tombstoneUntilMsByTicketId = {},
 	}, Pool)
@@ -65,12 +63,11 @@ function Pool.add(self: Pool, poolTicket: Types.PoolTicket, nowMs: number): AddR
 	return "Added"
 end
 
-function Pool.remove(self: Pool, ticketId: string, nowMs: number): Types.PoolTicket?
+-- expiresAtMs is when the ticket expires. After that, add rejects the ticket as Expired, so the tombstone can end.
+function Pool.remove(self: Pool, ticketId: string, expiresAtMs: number): Types.PoolTicket?
 	local poolTicket = self.ticketById[ticketId]
 	self.ticketById[ticketId] = nil
-	self.tombstoneUntilMsByTicketId[ticketId] = if poolTicket
-		then poolTicket.ticket.createdAtMs + poolTicket.ticket.durationSeconds * 1000
-		else nowMs + self.options.ticketDurationSeconds * 1000
+	self.tombstoneUntilMsByTicketId[ticketId] = expiresAtMs
 	return poolTicket
 end
 

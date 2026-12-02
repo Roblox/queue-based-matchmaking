@@ -114,7 +114,7 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 			dateTime,
 			newLogger("publisher")
 		),
-		MatchHistory.new(poolName, memoryStoreService, httpService, newLogger("matchHistory")),
+		MatchHistory.new(poolName, memoryStoreService, httpService, dateTime, newLogger("matchHistory")),
 		httpService,
 		dateTime,
 		newLogger("leader")
