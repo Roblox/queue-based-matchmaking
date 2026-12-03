@@ -111,13 +111,14 @@ describe("MatchHistory", function()
 end)
 
 describe("MatchLookup", function()
-	it("returns a match's data by match id", function()
+	it("returns the whole match, with its ticket ids, by match id", function()
 		local lookup = MatchLookup.new(fakes.newCloud().MemoryStoreService)
-		lookup:writeAsync({ matchId = "m", ticketIds = {}, matchData = { mode = "duel" } } :: any)
+		local match = { matchId = "m", ticketIds = { "a", "b" }, matchData = { mode = "duel" } }
+		lookup:writeAsync(match)
 
-		expect(lookup:getMatchDataAsync("m")).toEqual({ mode = "duel" })
+		expect(lookup:getMatchAsync("m")).toEqual(match)
 		expect(function()
-			lookup:getMatchDataAsync("missing")
+			lookup:getMatchAsync("missing")
 		end).toThrow("not found")
 	end)
 end)
