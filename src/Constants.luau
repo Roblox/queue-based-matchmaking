@@ -27,4 +27,6 @@ return table.freeze({
 	LEADER_LEASE_SECONDS = 30,
 	-- How long match notifications can be read back from the archive.
 	NOTIFICATION_ARCHIVE_SECONDS = 120,
+	-- Longer than NOTIFICATION_ARCHIVE_SECONDS, since partitions are written before the notifications that name them.
+	MATCH_RESULTS_SECONDS = 130,
 })

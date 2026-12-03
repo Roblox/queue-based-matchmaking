@@ -26,8 +26,6 @@ local Services = require(script.Parent.Services)
 local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
-local EXPIRATION_SECONDS = 5 * 60
-
 local MatchResults = {}
 MatchResults.__index = MatchResults
 
@@ -85,7 +83,7 @@ local function writePartitionAsync(self: MatchResults, era: number, gen: number,
 	getResultMap(self, era, gen):SetAsync(
 		tostring(partition.partitionNumber),
 		{ m = partition.matches },
-		EXPIRATION_SECONDS
+		Constants.MATCH_RESULTS_SECONDS
 	)
 end
 
@@ -123,17 +121,15 @@ function MatchResults.writeAsync(
 	return written
 end
 
+-- Returns nil once the partition has expired. Notifications only name partitions that were written.
 function MatchResults.getPartitionAsync(
 	self: MatchResults,
 	era: number,
 	gen: number,
 	partitionNumber: number
-): { Types.Match }
+): { Types.Match }?
 	local value = getResultMap(self, era, gen):GetAsync(tostring(partitionNumber))
-	if value == nil then
-		error(`match partition {partitionNumber} for era {era}, gen {gen} not found`)
-	end
-	return value.m
+	return if value then value.m else nil
 end
 
 return MatchResults

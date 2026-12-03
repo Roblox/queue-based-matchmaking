@@ -207,6 +207,9 @@ local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, pa
 		-- Lets the next recovery pass retry the read.
 		unmarkSeen(self, seenId)
 		return
+	elseif matches == nil then
+		self.logger:Warn(`match partition {key.e}_{key.g}_{partitionNumber} expired before it was read`)
+		return
 	end
 	for _, match in matches do
 		self.listener.onMatch(Utils.deepFreeze(match))
