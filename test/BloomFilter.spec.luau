@@ -47,4 +47,22 @@ describe("BloomFilter", function()
 		end
 		expect(falsePositives / 10000).toBeLessThan(0.01)
 	end)
+
+	-- 48 bytes is the smallest bloom the publisher sends. A key whose probes land on the same bit
+	-- leaves the filter with fewer bits to tell it apart from other keys.
+	it("sets a distinct bit for almost every probe of a key in the smallest bloom", function()
+		local byteCount = 48
+		local keysWithEveryBit = 0
+		for index = 1, 1000 do
+			local bits = BloomFilter.build({ `key{index}` }, byteCount)
+			local setBits = 0
+			for position = 0, byteCount * 8 - 1 do
+				setBits += buffer.readbits(bits, position, 1)
+			end
+			if setBits == 8 then
+				keysWithEveryBit += 1
+			end
+		end
+		expect(keysWithEveryBit / 1000).toBeGreaterThanOrEqual(0.97)
+	end)
 end)

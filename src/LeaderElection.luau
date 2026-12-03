@@ -62,6 +62,7 @@ type OpenState = {
 	c: string, -- candidateId
 	r: number, -- regionPriority
 	v: boolean, -- isPrivate
+	s: boolean?, -- isRestartScheduled: nil from servers on versions before it was added
 }
 
 type LeaseState = {
@@ -83,6 +84,7 @@ export type LeaderElection = typeof(setmetatable(
 		candidateId: string,
 		regionPriority: number,
 		isPrivate: boolean,
+		isRestartScheduled: boolean,
 		stateMap: MemoryStoreHashMap,
 		electionId: string?,
 		era: number?,
@@ -106,6 +108,7 @@ function LeaderElection.new(
 		candidateId = httpService:GenerateGUID(false),
 		regionPriority = REGION_PRIORITY[string.upper(serverRegion)] or UNKNOWN_REGION_PRIORITY,
 		isPrivate = isPrivate,
+		isRestartScheduled = false,
 		stateMap = memoryStoreService:GetHashMap(`mm_leader_{poolName}`),
 		electionId = nil,
 		era = nil,
@@ -131,6 +134,7 @@ local function newCandidate(self: LeaderElection, era: number, electionId: strin
 		c = self.candidateId,
 		r = self.regionPriority,
 		v = self.isPrivate,
+		s = self.isRestartScheduled,
 	}
 end
 
@@ -151,9 +155,14 @@ local function isVacant(state: State, nowMs: number): boolean
 	return nowMs >= state.d + CLAIM_WINDOW_SECONDS * 1000
 end
 
+-- Public servers first, then servers without a restart scheduled, since those would hand leadership over again
+-- soon, then region.
 local function outranks(self: LeaderElection, incumbent: OpenState): boolean
+	local isIncumbentRestartScheduled = incumbent.s == true
 	if self.isPrivate ~= incumbent.v then
 		return not self.isPrivate
+	elseif self.isRestartScheduled ~= isIncumbentRestartScheduled then
+		return not self.isRestartScheduled
 	end
 	return self.regionPriority < incumbent.r
 end
@@ -245,6 +254,11 @@ function LeaderElection.renewAsync(self: LeaderElection): number?
 		return nil
 	end
 	return era
+end
+
+-- Takes effect from this server's next election. A lease it already holds is kept until the server closes.
+function LeaderElection.markRestartScheduled(self: LeaderElection)
+	self.isRestartScheduled = true
 end
 
 -- Ends the lease now, so the next leader doesn't wait for it to expire.

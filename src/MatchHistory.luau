@@ -120,14 +120,13 @@ function MatchHistory.writeAsync(
 	ticketIds: { string },
 	cursors: { Types.ShardCursor },
 	ingestShardCount: number,
-	untilMs: number
+	expirationSeconds: number
 )
 	-- Cursors only move when something matched, so this tick has nothing new to record.
 	if #ticketIds == 0 and ingestShardCount == self.lastIngestShardCount then
 		return
 	end
-	local nowMs = self.dateTime.now().UnixTimestampMillis
-	local expirationSeconds = math.max(math.ceil((untilMs - nowMs) / 1000), 1)
+	local untilMs = self.dateTime.now().UnixTimestampMillis + expirationSeconds * 1000
 	local tasks = {}
 	for entryNumber, entry in pack(self, ticketIds, cursors, ingestShardCount, untilMs) do
 		local key = getEntryKey(era, gen, entryNumber)
