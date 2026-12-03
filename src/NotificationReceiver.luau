@@ -440,8 +440,10 @@ local function scheduleUnsubscribe(self: NotificationReceiver)
 		if connection then
 			connection:Disconnect()
 			self.matchConnection = nil
-			-- With no tickets left on this server, none of the pending partitions' matches are for it.
+			-- With no tickets left on this server, nothing pending is for it, and subscribing again picks a new key
+			-- to check from.
 			table.clear(self.pendingPartitions)
+			self.checkedUpToKey = nil
 			self.logger:Info(`unsubscribed from {NotificationUtils.getTopic(self.poolName, self.shard)}`)
 		end
 	end)
