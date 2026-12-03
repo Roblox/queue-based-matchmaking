@@ -421,6 +421,65 @@ describe("Notifications", function()
 			expect(#warnings).toBe(1)
 		end)
 
+		it("recovers a dropped match by walking back through newer ones it received", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+			leader.publishTick(1, {})
+
+			cloud.dropNext("mm_notifs_")
+			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
+			-- Tick 3's heartbeat would point straight at tick 2, so it's dropped and tick 4's walks back through tick 3.
+			cloud.dropNext("mm_heartbeats_")
+			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
+			fakes.advance(1)
+			expect(received.matchIds).toEqual({ third = 1 })
+			leader.publishTick(4, {})
+			fakes.advance(5)
+
+			expect(received.matchIds).toEqual({ second = 1, third = 1 })
+			expect(warnings).toEqual({})
+		end)
+
+		it("retries a failed archive read on the next heartbeat after newer matches arrive", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+			leader.publishTick(1, {})
+
+			cloud.dropNext("mm_notifs_")
+			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
+			-- One failure goes to tick 3's partition read, which retries, and one to the archive read for tick 2.
+			cloud.failNext("GetAsync", 2)
+			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
+			fakes.advance(1)
+			expect(received.matchIds).toEqual({ third = 1 })
+			leader.publishTick(4, { { matchId = "fourth", lobbyId = "a" } })
+			fakes.advance(5)
+
+			expect(received.matchIds).toEqual({ second = 1, third = 1, fourth = 1 })
+			expect(warnings).toEqual({ "failed to read match notification 1_2_1: fake GetAsync failure" })
+		end)
+
+		it("recovers a long run of dropped matches on one heartbeat", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+			leader.publishTick(1, {})
+
+			cloud.dropNext("mm_notifs_", 6)
+			cloud.dropNext("mm_heartbeats_", 6)
+			for gen = 2, 8 do
+				leader.publishTick(gen, { { matchId = `match-{gen}`, lobbyId = "a" } })
+			end
+			fakes.advance(5)
+
+			for gen = 2, 8 do
+				expect(received.matchIds[`match-{gen}`]).toBe(1)
+			end
+			expect(warnings).toEqual({})
+		end)
+
 		it("drops a match message with a malformed bloom filter and keeps receiving", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received = newReceiver(cloud, warnings, "a")

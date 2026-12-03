@@ -21,8 +21,8 @@
 
 --[[
 	Receives matches for one lobby id on its shard's topic, subscribing only while they're needed. MessagingService
-	can drop messages, so missed ones are read back from NotificationArchive. Recovery never goes below the floor,
-	the start of the gen in which the topic subscribed.
+	can drop messages, so each heartbeat checks back from the shard's cursor to the last key already checked, and
+	reads the messages this server missed from NotificationArchive.
 --]]
 
 local BloomFilter = require(script.Parent.BloomFilter)
@@ -40,7 +40,6 @@ local SUBSCRIBE_TIMEOUT_SECONDS = 10
 local SUBSCRIBE_RETRY_SECONDS = 1
 local MAX_SUBSCRIBE_RETRY_SECONDS = 30
 local MATCH_UNSUBSCRIBE_DELAY_SECONDS = 5
-local MAX_RECOVERY_GENS = 5
 local PARTITION_READ_ATTEMPTS = 2
 local PARTITION_READ_RETRY_DELAY_SECONDS = 0.5
 
@@ -72,16 +71,18 @@ export type NotificationReceiver = typeof(setmetatable(
 		isSubscribing: boolean,
 		unsubscribeTimer: thread?,
 		readyWaiters: { thread },
-		floorKey: MessageKey?,
+		-- Every message on the shard up to this key was received, read back, or published before matches were needed.
+		checkedUpToKey: MessageKey?,
+		isChecking: boolean,
 		isClosed: boolean,
 		newestKey: MessageKey?,
 		newestHeartbeatKey: MessageKey?,
 		stats: Types.Stats?,
-		-- Match notifications this server has, so recovery only reads the ones it missed from the archive.
-		seen: { [string]: boolean },
-		-- Oldest first. Entries expire with the archive, since recovery can't read back further than that.
+		-- Match notifications this server has, so checking only reads the ones it missed and can walk back through
+		-- the rest.
+		seen: { [string]: Types.MatchNotification },
+		-- Oldest first. Entries expire with the archive, since checking can't read back further than that.
 		seenOrder: { { id: string, seenAt: number } },
-		inFlightIds: { [string]: boolean },
 		-- Partitions whose read failed, retried on each heartbeat until they expire.
 		pendingPartitions: { [string]: PendingPartition },
 		readingPartitionIds: { [string]: boolean },
@@ -116,14 +117,14 @@ function NotificationReceiver.new(
 		isSubscribing = false,
 		unsubscribeTimer = nil,
 		readyWaiters = {},
-		floorKey = nil,
+		checkedUpToKey = nil,
+		isChecking = false,
 		isClosed = false,
 		newestKey = nil,
 		newestHeartbeatKey = nil,
 		stats = nil,
 		seen = {},
 		seenOrder = {},
-		inFlightIds = {},
 		pendingPartitions = {},
 		readingPartitionIds = {},
 		archive = archive,
@@ -146,14 +147,15 @@ local function compareMessageKeys(a: MessageKey, b: MessageKey): number
 	return a.n - b.n
 end
 
-local function genFloor(key: MessageKey): MessageKey
+-- Sorts before every message in key's gen.
+local function beforeGen(key: MessageKey): MessageKey
 	return { e = key.e, g = key.g, n = 0 }
 end
 
--- The topic can subscribe before any notification arrives, leaving no key to set the floor from.
-local function initFloor(self: NotificationReceiver, key: MessageKey)
-	if self.floorKey == nil then
-		self.floorKey = genFloor(key)
+-- The topic can subscribe before any notification arrives, leaving no key to start checking from.
+local function initCheckedUpTo(self: NotificationReceiver, key: MessageKey)
+	if self.checkedUpToKey == nil then
+		self.checkedUpToKey = beforeGen(key)
 	end
 end
 
@@ -179,7 +181,8 @@ local function observe(self: NotificationReceiver, notification: Types.Notificat
 	self.listener.onNotification(notification, isNewest)
 end
 
-local function markSeen(self: NotificationReceiver, id: string): boolean
+local function markSeen(self: NotificationReceiver, notification: Types.MatchNotification): boolean
+	local id = formatMessageKey(notification.k)
 	if self.seen[id] then
 		return false
 	end
@@ -194,7 +197,7 @@ local function markSeen(self: NotificationReceiver, id: string): boolean
 		order = table.move(order, expired + 1, #order, 1, {})
 		self.seenOrder = order
 	end
-	self.seen[id] = true
+	self.seen[id] = notification
 	table.insert(order, { id = id, seenAt = now })
 	return true
 end
@@ -253,93 +256,97 @@ local function dispatchMatches(self: NotificationReceiver, notification: Types.M
 	end
 end
 
-local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification): boolean
-	if not markSeen(self, formatMessageKey(notification.k)) then
-		return false
+local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification)
+	if markSeen(self, notification) then
+		dispatchMatches(self, notification)
 	end
-	dispatchMatches(self, notification)
-	return true
 end
 
-local function aboveFloor(self: NotificationReceiver, key: MessageKey): boolean
-	local floorKey = self.floorKey
-	return floorKey ~= nil and compareMessageKeys(key, floorKey) > 0
+local function isUnchecked(self: NotificationReceiver, key: MessageKey): boolean
+	local checkedUpToKey = self.checkedUpToKey
+	return checkedUpToKey ~= nil and compareMessageKeys(key, checkedUpToKey) > 0
 end
 
 local function isReceivingMatches(self: NotificationReceiver): boolean
 	return self.matchConnection ~= nil and self.isNeeded
 end
 
-local function recoverMessageAsync(self: NotificationReceiver, key: MessageKey): Types.MatchNotification?
-	local id = formatMessageKey(key)
-	if not isReceivingMatches(self) or not aboveFloor(self, key) or self.seen[id] or self.inFlightIds[id] then
-		return nil
+--[[
+	Reads the messages of key's gen up to key that this server missed. Returns the gen's previousKey, or nil if none of
+	its messages are known or one is gone from the archive, and whether every read succeeded. Every message of a
+	published gen was archived, and older gens expire first, so once one is gone every older one is too.
+--]]
+local function checkGenAsync(self: NotificationReceiver, key: MessageKey): (MessageKey?, boolean)
+	local previousKey: MessageKey? = nil
+	local isComplete = true
+	local isExpired = false
+	local tasks = {}
+	for messageNumber = 1, key.n do
+		local messageKey = { e = key.e, g = key.g, n = messageNumber }
+		local seen = self.seen[formatMessageKey(messageKey)]
+		if seen then
+			previousKey = seen.p
+			continue
+		end
+		table.insert(tasks, function()
+			local ok, notification = pcall(self.archive.readAsync, self.archive, self.shard, messageKey)
+			if not ok then
+				isComplete = false
+				self.logger:Warn(`failed to read match notification {formatMessageKey(messageKey)}: {notification}`)
+			elseif notification then
+				processMatch(self, notification)
+				previousKey = notification.p
+			else
+				isExpired = true
+			end
+		end)
 	end
-	self.inFlightIds[id] = true
-	local ok, notification = pcall(self.archive.readAsync, self.archive, self.shard, key)
-	self.inFlightIds[id] = nil
-	if not ok then
-		self.logger:Warn(`failed to read notification archive at {self.shard}_{id}: {notification}`)
-		return nil
-	end
-	if notification == nil or not processMatch(self, notification) then
-		return nil
-	end
-	return notification
+	Utils.runAllAsync(tasks)
+	return if isExpired then nil else previousKey, isComplete
 end
 
--- Recovers key's gen up to key, then follows previousKey back while it keeps finding missed messages.
--- A gen with nothing new was already walked back from when its messages arrived.
-local function recoverAsync(self: NotificationReceiver, key: MessageKey)
-	local current = key
-	for _ = 1, MAX_RECOVERY_GENS do
-		local recovered: { Types.MatchNotification } = {}
-		local tasks = {}
-		for messageNumber = 1, current.n do
-			local sibling = { e = current.e, g = current.g, n = messageNumber }
-			table.insert(tasks, function()
-				local notification = recoverMessageAsync(self, sibling)
-				if notification then
-					table.insert(recovered, notification)
-				end
-			end)
-		end
-		Utils.runAllAsync(tasks)
-		local previousKey = if #recovered > 0 then recovered[1].p else nil
-		if previousKey == nil or not aboveFloor(self, previousKey) then
-			return
-		end
+--[[
+	Walks back from cursorKey through each gen's previousKey to checkedUpToKey, reading every message in between that
+	this server missed. checkedUpToKey only moves once every read succeeded, so the next heartbeat retries a failed
+	one.
+--]]
+local function checkAsync(self: NotificationReceiver, cursorKey: MessageKey)
+	if self.isChecking then
+		return
+	end
+	self.isChecking = true
+	local isComplete = true
+	local current: MessageKey? = cursorKey
+	while current and isUnchecked(self, current) and isReceivingMatches(self) do
+		local previousKey, isGenComplete = checkGenAsync(self, current)
+		isComplete = isComplete and isGenComplete
 		current = previousKey
 	end
-end
-
-local function recoverFrom(self: NotificationReceiver, key: MessageKey?)
-	if key and aboveFloor(self, key) then
-		task.spawn(recoverAsync, self, key)
+	if isComplete and isReceivingMatches(self) and isUnchecked(self, cursorKey) then
+		self.checkedUpToKey = cursorKey
 	end
+	self.isChecking = false
 end
 
 local function onMatchMessage(self: NotificationReceiver, notification: Types.MatchNotification)
-	initFloor(self, notification.k)
+	initCheckedUpTo(self, notification.k)
 	observe(self, notification)
-	if processMatch(self, notification) then
-		recoverFrom(self, notification.p)
-	end
+	processMatch(self, notification)
 end
 
--- The cursor catches a lost newest message, which no later message points back to.
+-- The cursor is the shard's last key as of the previous tick, so checking back from it finds every missed message.
 local function onHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbeat)
 	observe(self, heartbeat)
 	if not isReceivingMatches(self) then
 		return
 	end
 	retryPendingPartitions(self)
-	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a floor
-	-- below it to be recovered if it's dropped.
-	initFloor(self, heartbeat.k)
+	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a key
+	-- below it to be checked from if it's dropped.
+	initCheckedUpTo(self, heartbeat.k)
 	for _, cursor in heartbeat.c do
 		if cursor.s == self.shard then
-			recoverFrom(self, cursor.k)
+			task.spawn(checkAsync, self, cursor.k)
 		end
 	end
 end
@@ -429,7 +436,7 @@ local function subscribeMatchesAsync(self: NotificationReceiver)
 	self.matchConnection = connection
 	-- Messages from before this gen were published while matches weren't needed, so none are for this server.
 	local newestKey = self.newestKey
-	self.floorKey = if newestKey then genFloor(newestKey) else nil
+	self.checkedUpToKey = if newestKey then beforeGen(newestKey) else nil
 	wakeReadyWaiters(self, true)
 	if not self.isNeeded then
 		scheduleUnsubscribe(self)
