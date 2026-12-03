@@ -83,4 +83,12 @@ describe("MatchResults", function()
 		expect(matchIds).toEqual({ "match-2" })
 		expect(warnings).toEqual({ "dropping match match-1: it doesn't fit in one 32KB partition" })
 	end)
+
+	it("returns nil for a partition that isn't stored", function()
+		local results = newResults({})
+		results:writeAsync(1, 1, { newMatch(1, 10) })
+
+		expect(results:getPartitionAsync(1, 1, 2)).toBeNil()
+		expect(results:getPartitionAsync(1, 2, 1)).toBeNil()
+	end)
 end)

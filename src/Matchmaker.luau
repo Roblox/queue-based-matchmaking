@@ -56,14 +56,13 @@ local matchmakerByPoolName: { [string]: Matchmaker } = {}
 local isBoundToClose = false
 
 -- Matches are addressed to this server's lobby id, so it only receives them while it holds or is adding tickets.
-local function updateSubscriptions(self: Matchmaker)
-	local isNeeded = self.lobby:hasTickets() or self.pendingAddCount > 0
-	self.receiver:setLobbyIds(if isNeeded then { [self.jobId] = true } else {})
+local function updateSubscription(self: Matchmaker)
+	self.receiver:setNeeded(self.lobby:hasTickets() or self.pendingAddCount > 0)
 end
 
 local function handleTicketsUpdated(self: Matchmaker, live: { Types.Ticket })
 	self.leader:setEligible(#live > 0)
-	updateSubscriptions(self)
+	updateSubscription(self)
 end
 
 local function handleMatch(self: Matchmaker, match: Types.Match)
@@ -140,7 +139,7 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		dateTime,
 		newLogger("lobby")
 	)
-	local receiver = NotificationReceiver.new(poolName, {
+	local receiver = NotificationReceiver.new(poolName, jobId, {
 		onMatch = function(match)
 			handleMatch(matchmaker, match)
 		end,
@@ -209,8 +208,8 @@ function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }?): 
 	end
 	-- A match can arrive as soon as the ticket is sent, so subscribe before adding it.
 	self.pendingAddCount += 1
-	updateSubscriptions(self)
-	local ready, reason = self.receiver:tryWaitUntilReadyAsync(self.jobId)
+	updateSubscription(self)
+	local ready, reason = self.receiver:tryWaitUntilReadyAsync()
 	local ok: boolean, result: any
 	if ready then
 		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, data)
@@ -218,7 +217,7 @@ function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }?): 
 		ok, result = false, `not subscribed to match notifications: {reason}`
 	end
 	self.pendingAddCount -= 1
-	updateSubscriptions(self)
+	updateSubscription(self)
 	if not ok then
 		error(result, 2)
 	end
