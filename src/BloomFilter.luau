@@ -28,7 +28,9 @@ local BloomFilter = {}
 
 local function getProbeStart(key: string, bitCount: number): (number, number)
 	local hash = Utils.hash32(key)
-	return hash % bitCount, hash // bitCount % bitCount
+	-- A step of 0, or one that shares a factor with the bit count, walks the same few bits over and over.
+	local step = hash // bitCount % (bitCount - 1) + 1
+	return hash % bitCount, step
 end
 
 function BloomFilter.build(keys: { string }, byteCount: number): buffer
