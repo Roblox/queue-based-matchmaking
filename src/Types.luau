@@ -50,7 +50,7 @@ export type LogLevel = "Info" | "Warn" | "None"
 
 export type MatchmakerOptions = {
 	matchFunction: MatchFunction,
-	onMatchFound: ((match: Match, ticketsInLobby: { Ticket }) -> ())?,
+	onMatchFound: ((ticket: Ticket, match: Match) -> ())?,
 	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
 	tickIntervalSeconds: number?,
 	ticketDurationSeconds: number?,
@@ -59,7 +59,7 @@ export type MatchmakerOptions = {
 
 export type Options = {
 	matchFunction: MatchFunction,
-	onMatchFound: ((match: Match, ticketsInLobby: { Ticket }) -> ())?,
+	onMatchFound: ((ticket: Ticket, match: Match) -> ())?,
 	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
 	tickIntervalSeconds: number,
 	ticketDurationSeconds: number,

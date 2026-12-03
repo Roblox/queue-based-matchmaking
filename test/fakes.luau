@@ -373,8 +373,8 @@ function fakes.newServer(cloud, jobId: string)
 	function server.register(matchFunction, overrides: { [string]: any }?)
 		local options = {
 			matchFunction = matchFunction,
-			onMatchFound = function(match, ticketsInLobby)
-				table.insert(server.found, { match = match, tickets = ticketsInLobby })
+			onMatchFound = function(ticket, match)
+				table.insert(server.found, { ticket = ticket, match = match })
 			end,
 			onTicketFailed = function(ticket, reason)
 				table.insert(server.failed, { ticket = ticket, reason = reason })
