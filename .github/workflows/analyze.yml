@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Rokit
         shell: bash
@@ -36,29 +38,13 @@ jobs:
 
       - name: Install tools
         shell: bash
-        run: rokit install --no-trust-check
-
-      - name: Install dependencies
-        shell: bash
-        run: wally install
-
-      - name: Lint
-        shell: bash
+        env:
+          # Unauthenticated GitHub API calls are capped at 60 per hour per IP.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          selene src test
-          stylua -c src test
-
-      - name: Download Roblox types
-        shell: bash
-        # Tag matches luau-lsp in rokit.toml. --platform=roblox does not load these types.
-        run: curl -sSfL -o globalTypes.d.luau https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/1.70.1/scripts/globalTypes.d.luau
+          rokit authenticate github --token "$GITHUB_TOKEN"
+          rokit install --no-trust-check
 
       - name: Analyze
         shell: bash
-        run: |
-          rojo sourcemap test.project.json -o sourcemap.json
-          luau-lsp analyze --platform=roblox --definitions=globalTypes.d.luau --sourcemap=sourcemap.json --ignore='**/DevPackages/**' src test
-
-      - name: Build
-        shell: bash
-        run: rojo build default.project.json -o "$RUNNER_TEMP/check.rbxm"
+        run: lute run analyze
