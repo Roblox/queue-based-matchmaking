@@ -22,7 +22,8 @@
 --[[
 	Receives matches for one lobby id on its shard's topic, subscribing only while they're needed. MessagingService
 	can drop messages, so each heartbeat checks back from the shard's cursor to the last key already checked, and
-	reads the messages this server missed from NotificationArchive.
+	reads the messages this server missed from NotificationArchive. A match message whose previousKey is missing
+	starts that check right away.
 --]]
 
 local BloomFilter = require(script.Parent.BloomFilter)
@@ -310,32 +311,47 @@ local function checkGenAsync(self: NotificationReceiver, key: MessageKey): (Mess
 end
 
 --[[
-	Walks back from cursorKey through each gen's previousKey to checkedUpToKey, reading every message in between that
-	this server missed. checkedUpToKey only moves once every read succeeded, so the next heartbeat retries a failed
-	one.
+	Walks back from fromKey through each gen's previousKey to checkedUpToKey, reading every message in between that
+	this server missed. fromKey must be the last key of its gen, like a cursor or a previousKey, so the walk knows how
+	many messages the gen has. checkedUpToKey only moves once every read succeeded, so the next heartbeat retries a
+	failed one.
 --]]
-local function checkAsync(self: NotificationReceiver, cursorKey: MessageKey)
+local function checkAsync(self: NotificationReceiver, fromKey: MessageKey)
 	if self.isChecking then
 		return
 	end
 	self.isChecking = true
 	local isComplete = true
-	local current: MessageKey? = cursorKey
+	local current: MessageKey? = fromKey
 	while current and isUnchecked(self, current) and isReceivingMatches(self) do
 		local previousKey, isGenComplete = checkGenAsync(self, current)
 		isComplete = isComplete and isGenComplete
 		current = previousKey
 	end
-	if isComplete and isReceivingMatches(self) and isUnchecked(self, cursorKey) then
-		self.checkedUpToKey = cursorKey
+	if isComplete and isReceivingMatches(self) and isUnchecked(self, fromKey) then
+		self.checkedUpToKey = fromKey
 	end
 	self.isChecking = false
+end
+
+local function isMissingAny(self: NotificationReceiver, key: MessageKey): boolean
+	for messageNumber = 1, key.n do
+		if not self.seen[formatMessageKey({ e = key.e, g = key.g, n = messageNumber })] then
+			return true
+		end
+	end
+	return false
 end
 
 local function onMatchMessage(self: NotificationReceiver, notification: Types.MatchNotification)
 	initCheckedUpTo(self, notification.p or notification.k)
 	observe(self, notification)
 	processMatch(self, notification)
+	-- A message is missing right behind this one, so check now instead of waiting for the next heartbeat's cursor.
+	local previousKey = notification.p
+	if previousKey and isUnchecked(self, previousKey) and isMissingAny(self, previousKey) then
+		task.spawn(checkAsync, self, previousKey)
+	end
 end
 
 -- The cursor is the shard's last key as of the previous tick, so checking back from it finds every missed message.

@@ -443,7 +443,7 @@ describe("Notifications", function()
 			expect(#warnings).toBe(1)
 		end)
 
-		it("recovers a dropped match by walking back through newer ones it received", function()
+		it("recovers a dropped match as soon as the next match message arrives", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
@@ -451,13 +451,10 @@ describe("Notifications", function()
 
 			cloud.dropNext("mm_notifs_")
 			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
-			-- Tick 3's heartbeat would point straight at tick 2, so it's dropped and tick 4's walks back through tick 3.
+			-- Tick 3's heartbeat would point at tick 2 too, so it's dropped to leave only tick 3's match message.
 			cloud.dropNext("mm_heartbeats_")
 			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
 			fakes.advance(1)
-			expect(received.matchIds).toEqual({ third = 1 })
-			leader.publishTick(4, {})
-			fakes.advance(5)
 
 			expect(received.matchIds).toEqual({ second = 1, third = 1 })
 			expect(warnings).toEqual({})
@@ -471,8 +468,10 @@ describe("Notifications", function()
 
 			cloud.dropNext("mm_notifs_")
 			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
-			-- One failure goes to tick 3's partition read, which retries, and one to the archive read for tick 2.
+			-- One failure goes to tick 3's partition read, which retries, and one to the archive read for tick 2. Tick 3's
+			-- heartbeat is dropped, so tick 4's retries by walking back through tick 3.
 			cloud.failNext("GetAsync", 2)
+			cloud.dropNext("mm_heartbeats_")
 			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
 			fakes.advance(1)
 			expect(received.matchIds).toEqual({ third = 1 })
@@ -483,7 +482,7 @@ describe("Notifications", function()
 			expect(warnings).toEqual({ "failed to read match notification 1_2_1: fake GetAsync failure" })
 		end)
 
-		it("recovers a long run of dropped matches on one heartbeat", function()
+		it("recovers a long run of dropped matches in one check", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
