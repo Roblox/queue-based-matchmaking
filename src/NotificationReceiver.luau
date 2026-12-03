@@ -152,7 +152,11 @@ local function beforeGen(key: MessageKey): MessageKey
 	return { e = key.e, g = key.g, n = 0 }
 end
 
--- The topic can subscribe before any notification arrives, leaving no key to start checking from.
+--[[
+	The topic can subscribe before any notification arrives, leaving no key to start checking from. Starting before
+	the oldest key the first notification refers to lets a match dropped just before it still be recovered, at the
+	cost of a few reads of messages published before subscribing.
+--]]
 local function initCheckedUpTo(self: NotificationReceiver, key: MessageKey)
 	if self.checkedUpToKey == nil then
 		self.checkedUpToKey = beforeGen(key)
@@ -329,7 +333,7 @@ local function checkAsync(self: NotificationReceiver, cursorKey: MessageKey)
 end
 
 local function onMatchMessage(self: NotificationReceiver, notification: Types.MatchNotification)
-	initCheckedUpTo(self, notification.k)
+	initCheckedUpTo(self, notification.p or notification.k)
 	observe(self, notification)
 	processMatch(self, notification)
 end
@@ -341,13 +345,17 @@ local function onHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbea
 		return
 	end
 	retryPendingPartitions(self)
-	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a key
-	-- below it to be checked from if it's dropped.
-	initCheckedUpTo(self, heartbeat.k)
+	local cursorKey: MessageKey? = nil
 	for _, cursor in heartbeat.c do
 		if cursor.s == self.shard then
-			task.spawn(checkAsync, self, cursor.k)
+			cursorKey = cursor.k
 		end
+	end
+	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a key
+	-- below it to be checked from if it's dropped.
+	initCheckedUpTo(self, cursorKey or heartbeat.k)
+	if cursorKey then
+		task.spawn(checkAsync, self, cursorKey)
 	end
 end
 

@@ -282,17 +282,39 @@ describe("Notifications", function()
 			expect(received.matchIds).toEqual({})
 		end)
 
-		it("doesn't recover matches published before it subscribed", function()
+		it("recovers a match dropped before the first heartbeat after subscribing", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local leader = newLeader(cloud, warnings)
-			leader.publishTick(1, { { matchId = "before", lobbyId = "a" } })
 			local received = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
 
-			-- The heartbeat's cursor points at the earlier match message, which is below the floor.
+			-- Nothing arrives for tick 1, so tick 2's heartbeat is the first notification and its cursor points at
+			-- tick 1.
+			cloud.dropNext("mm_notifs_")
+			cloud.dropNext("mm_heartbeats_")
+			leader.publishTick(1, { { matchId = "first", lobbyId = "a" } })
 			leader.publishTick(2, {})
 			fakes.advance(5)
 
-			expect(received.matchIds).toEqual({})
+			expect(received.matchIds).toEqual({ first = 1 })
+			expect(warnings).toEqual({})
+		end)
+
+		it("recovers a match dropped before the first match message after subscribing", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+
+			-- Nothing arrives for tick 1, and tick 2's heartbeat is dropped too, so tick 2's match message is the
+			-- first notification and its previousKey points at tick 1.
+			cloud.dropNext("mm_notifs_")
+			cloud.dropNext("mm_heartbeats_", 2)
+			leader.publishTick(1, { { matchId = "first", lobbyId = "a" } })
+			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
+			leader.publishTick(3, {})
+			fakes.advance(5)
+
+			expect(received.matchIds).toEqual({ first = 1, second = 1 })
+			expect(warnings).toEqual({})
 		end)
 
 		it("doesn't recover matches published while matches weren't needed", function()
