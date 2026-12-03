@@ -109,6 +109,24 @@ describe("Matchmaker across servers", function()
 		expect(b.found[1].match.matchId).toBe(c.found[1].match.matchId)
 	end)
 
+	it("lets another server lead when the first one to run has a restart scheduled", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		a.register(fakes.pairUp)
+		b.register(fakes.pairUp)
+		a.scheduleRestart()
+
+		-- a runs for leader first, then b joins the same election.
+		addTicket(a)
+		addTicket(b)
+		fakes.advance(15)
+
+		expect(a.matchmaker.leader.isLeader).toBe(false)
+		expect(b.matchmaker.leader.isLeader).toBe(true)
+		expect(#a.found).toBe(1)
+		expect(#b.found).toBe(1)
+	end)
+
 	it("retries the election after a failed write", function()
 		local cloud = fakes.newCloud()
 		cloud.failNext("UpdateAsync", 2)

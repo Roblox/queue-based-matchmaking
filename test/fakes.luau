@@ -320,6 +320,7 @@ function fakes.newServer(cloud, jobId: string)
 		players = {} :: { any },
 		analyticsEvents = {} :: { any },
 		closeCallbacks = {} :: { () -> () },
+		restartScheduledCallbacks = {} :: { (...any) -> () },
 		matchmaker = nil :: any,
 		-- The table passed to register, which a test can assign to like a game changing options live.
 		options = nil :: any,
@@ -352,6 +353,19 @@ function fakes.newServer(cloud, jobId: string)
 			BindToClose = function(_, callback: () -> ())
 				table.insert(server.closeCallbacks, callback)
 			end,
+			ServerRestartScheduled = {
+				Connect = function(_, callback: (...any) -> ())
+					table.insert(server.restartScheduledCallbacks, callback)
+					return {
+						Disconnect = function()
+							local index = table.find(server.restartScheduledCallbacks, callback)
+							if index then
+								table.remove(server.restartScheduledCallbacks, index)
+							end
+						end,
+					}
+				end,
+			},
 		},
 	}
 
@@ -375,6 +389,14 @@ function fakes.newServer(cloud, jobId: string)
 		server.options = options
 		server.matchmaker = Matchmaker.registerAsync("pool", Options.watch(options), services)
 		return server.matchmaker
+	end
+
+	-- Fires ServerRestartScheduled like a delayed developer restart.
+	function server.scheduleRestart()
+		local restartAt = { UnixTimestampMillis = os.clock() * 1000 + 60 * 1000 }
+		for _, callback in table.clone(server.restartScheduledCallbacks) do
+			task.spawn(callback, restartAt, Enum.CloseReason.DeveloperUpdate, {})
+		end
 	end
 
 	function server.shutdown()

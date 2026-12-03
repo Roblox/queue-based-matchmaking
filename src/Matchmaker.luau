@@ -42,6 +42,9 @@ export type Matchmaker = typeof(setmetatable(
 		leader: Leader.Leader,
 		lobby: Lobby.Lobby,
 		receiver: NotificationReceiver.NotificationReceiver,
+		election: LeaderElection.LeaderElection,
+		restartScheduledConnection: RBXScriptConnection?,
+		root: any,
 		pendingAddCount: number,
 		closeState: "Open" | "Closing" | "Closed",
 		closeWaiters: { thread },
@@ -90,18 +93,19 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 	local ingestLogger = newLogger("ingest")
 	local results = MatchResults.new(poolName, memoryStoreService, httpService, newLogger("matchResults"))
 	local archive = NotificationArchive.new(poolName, memoryStoreService)
+	local election = LeaderElection.new(
+		poolName,
+		jobId,
+		root.ServerRegion,
+		root.PrivateServerId ~= "",
+		memoryStoreService,
+		httpService,
+		dateTime
+	)
 	local leader = Leader.new(
 		options,
 		Ingest.new(poolName, memoryStoreService, dateTime, ingestLogger),
-		LeaderElection.new(
-			poolName,
-			jobId,
-			root.ServerRegion,
-			root.PrivateServerId ~= "",
-			memoryStoreService,
-			httpService,
-			dateTime
-		),
+		election,
 		results,
 		NotificationPublisher.new(
 			poolName,
@@ -151,6 +155,9 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		leader = leader,
 		lobby = lobby,
 		receiver = receiver,
+		election = election,
+		restartScheduledConnection = nil,
+		root = root,
 		pendingAddCount = 0,
 		closeState = "Open" :: "Open" | "Closing" | "Closed",
 		closeWaiters = {},
@@ -158,7 +165,16 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 	return matchmaker
 end
 
+-- Fires for delayed developer restarts (bleed off) and for Roblox maintenance. It doesn't fire again for a
+-- restart scheduled before the pool registered.
+local function watchRestartSchedule(self: Matchmaker)
+	self.restartScheduledConnection = self.root.ServerRestartScheduled:Connect(function()
+		self.election:markRestartScheduled()
+	end)
+end
+
 local function start(self: Matchmaker)
+	watchRestartSchedule(self)
 	self.receiver:start()
 	self.lobby:start()
 	self.leader:start()
@@ -173,6 +189,10 @@ local function closeAsync(self: Matchmaker)
 		return
 	end
 	self.closeState = "Closing"
+	if self.restartScheduledConnection then
+		self.restartScheduledConnection:Disconnect()
+		self.restartScheduledConnection = nil
+	end
 	self.lobby:close()
 	self.leader:closeAsync()
 	self.receiver:close()
