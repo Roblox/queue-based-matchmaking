@@ -229,15 +229,14 @@ describe("Matchmaker across servers", function()
 		addTicket(a)
 		fakes.advance(15)
 
-		local valueByStat = {}
+		local valueByEventName = {}
 		for _, event in a.analyticsEvents do
 			expect(event.player).toBe(player)
-			expect(event.name).toBe("QBMM_Stats")
-			expect(event.fields.CustomField01).toBe("pool_Default")
-			valueByStat[event.fields.CustomField02] = event.value
+			expect(event.fields).toEqual({ CustomField01 = "Pool - pool_Default" })
+			valueByEventName[event.name] = event.value
 		end
-		expect(valueByStat.LobbyCount).toBe(1)
-		expect(valueByStat.TicketCount).toBe(1)
+		expect(valueByEventName.MatchmakingLobbyCount).toBe(1)
+		expect(valueByEventName.MatchmakingTicketCount).toBe(1)
 		expect(b.analyticsEvents).toEqual({})
 		expect(a.warnings).toEqual({})
 	end)
