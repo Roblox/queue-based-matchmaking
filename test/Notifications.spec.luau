@@ -363,6 +363,45 @@ describe("Notifications", function()
 			expect(#warnings).toBe(1)
 		end)
 
+		it("retries a failed partition read on a heartbeat after newer matches arrive", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+
+			-- The first read is still in flight when the next tick's match arrives, and only fails after that.
+			cloud.waitNext("GetAsync", 3)
+			leader.publishTick(1, { { matchId = "first", lobbyId = "a" } })
+			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
+			cloud.failNext("GetAsync", 2)
+			fakes.advance(2)
+			expect(received.matchIds).toEqual({ second = 1 })
+			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
+			fakes.advance(5)
+
+			expect(received.matchIds).toEqual({ first = 1, second = 1, third = 1 })
+			expect(#warnings).toBe(1)
+		end)
+
+		it("gives up on a partition whose reads keep failing once it expires", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received, receiver = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+
+			cloud.failNext("GetAsync", 1000)
+			leader.publishTick(1, { { matchId = "m", lobbyId = "a" } })
+			for gen = 2, 16 do
+				fakes.advance(9)
+				leader.publishTick(gen, {})
+			end
+
+			expect(received.matchIds).toEqual({})
+			expect(warnings).toEqual({
+				"failed to read match partition 1_1_1, retrying on heartbeats: fake GetAsync failure",
+				"giving up on match partition 1_1_1: it expired before a read succeeded",
+			})
+			receiver:close()
+		end)
+
 		it("recovers a dropped match even when the first archive read fails", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received = newReceiver(cloud, warnings, "a")

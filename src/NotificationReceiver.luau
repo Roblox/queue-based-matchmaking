@@ -52,6 +52,12 @@ export type Listener = {
 	onNotification: (notification: Types.Notification, isNewest: boolean) -> (),
 }
 
+type PendingPartition = {
+	key: MessageKey,
+	partitionNumber: number,
+	addedAt: number,
+}
+
 export type NotificationReceiver = typeof(setmetatable(
 	{} :: {
 		poolName: string,
@@ -76,6 +82,9 @@ export type NotificationReceiver = typeof(setmetatable(
 		-- Oldest first. Entries expire with the archive, since recovery can't read back further than that.
 		seenOrder: { { id: string, seenAt: number } },
 		inFlightIds: { [string]: boolean },
+		-- Partitions whose read failed, retried on each heartbeat until they expire.
+		pendingPartitions: { [string]: PendingPartition },
+		readingPartitionIds: { [string]: boolean },
 		archive: NotificationArchive.NotificationArchive,
 		messagingService: MessagingService,
 		encodingService: any,
@@ -115,6 +124,8 @@ function NotificationReceiver.new(
 		seen = {},
 		seenOrder = {},
 		inFlightIds = {},
+		pendingPartitions = {},
+		readingPartitionIds = {},
 		archive = archive,
 		messagingService = messagingService,
 		encodingService = encodingService,
@@ -188,27 +199,26 @@ local function markSeen(self: NotificationReceiver, id: string): boolean
 	return true
 end
 
-local function unmarkSeen(self: NotificationReceiver, id: string)
-	for index, entry in self.seenOrder do
-		if entry.id == id then
-			table.remove(self.seenOrder, index)
-			self.seen[id] = nil
-			return
-		end
+local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, partitionNumber: number)
+	local id = `{key.e}_{key.g}_{partitionNumber}`
+	if self.readingPartitionIds[id] then
+		return
 	end
-end
-
-local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, partitionNumber: number, seenId: string)
+	self.readingPartitionIds[id] = true
 	local ok, matches = pcall(Utils.retryWithBackoffAsync, function()
 		return self.results:getPartitionAsync(key.e, key.g, partitionNumber)
 	end, PARTITION_READ_ATTEMPTS, PARTITION_READ_RETRY_DELAY_SECONDS)
+	self.readingPartitionIds[id] = nil
 	if not ok then
-		self.logger:Warn(`failed to read match partition {key.e}_{key.g}_{partitionNumber}: {matches}`)
-		-- Lets the next recovery pass retry the read.
-		unmarkSeen(self, seenId)
+		if self.pendingPartitions[id] == nil then
+			self.logger:Warn(`failed to read match partition {id}, retrying on heartbeats: {matches}`)
+			self.pendingPartitions[id] = { key = key, partitionNumber = partitionNumber, addedAt = os.time() }
+		end
 		return
-	elseif matches == nil then
-		self.logger:Warn(`match partition {key.e}_{key.g}_{partitionNumber} expired before it was read`)
+	end
+	self.pendingPartitions[id] = nil
+	if matches == nil then
+		self.logger:Warn(`match partition {id} expired before it was read`)
 		return
 	end
 	for _, match in matches do
@@ -216,8 +226,20 @@ local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, pa
 	end
 end
 
+local function retryPendingPartitions(self: NotificationReceiver)
+	local now = os.time()
+	for id, pending in self.pendingPartitions do
+		if now - pending.addedAt >= Constants.MATCH_RESULTS_SECONDS then
+			self.pendingPartitions[id] = nil
+			self.logger:Warn(`giving up on match partition {id}: it expired before a read succeeded`)
+		else
+			task.spawn(applyMatchesAsync, self, pending.key, pending.partitionNumber)
+		end
+	end
+end
+
 -- The listener ignores matches for tickets it doesn't hold, so delivering one twice is harmless.
-local function dispatchMatches(self: NotificationReceiver, notification: Types.MatchNotification, seenId: string)
+local function dispatchMatches(self: NotificationReceiver, notification: Types.MatchNotification)
 	local key = notification.k
 	local ok, bloom = pcall(self.encodingService.Base64Decode, self.encodingService, buffer.fromstring(notification.b))
 	if not ok or buffer.len(bloom) == 0 then
@@ -226,17 +248,16 @@ local function dispatchMatches(self: NotificationReceiver, notification: Types.M
 	end
 	for partitionNumber = notification.f, notification.l do
 		if BloomFilter.contains(bloom, NotificationUtils.getPairKey(self.lobbyId, partitionNumber)) then
-			task.spawn(applyMatchesAsync, self, key, partitionNumber, seenId)
+			task.spawn(applyMatchesAsync, self, key, partitionNumber)
 		end
 	end
 end
 
 local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification): boolean
-	local seenId = formatMessageKey(notification.k)
-	if not markSeen(self, seenId) then
+	if not markSeen(self, formatMessageKey(notification.k)) then
 		return false
 	end
-	dispatchMatches(self, notification, seenId)
+	dispatchMatches(self, notification)
 	return true
 end
 
@@ -312,6 +333,7 @@ local function onHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbea
 	if not isReceivingMatches(self) then
 		return
 	end
+	retryPendingPartitions(self)
 	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a floor
 	-- below it to be recovered if it's dropped.
 	initFloor(self, heartbeat.k)
@@ -382,6 +404,8 @@ local function scheduleUnsubscribe(self: NotificationReceiver)
 		if connection then
 			connection:Disconnect()
 			self.matchConnection = nil
+			-- With no tickets left on this server, none of the pending partitions' matches are for it.
+			table.clear(self.pendingPartitions)
 			self.logger:Info(`unsubscribed from {NotificationUtils.getTopic(self.poolName, self.shard)}`)
 		end
 	end)
