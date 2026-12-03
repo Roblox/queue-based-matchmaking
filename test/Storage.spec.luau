@@ -61,8 +61,8 @@ describe("MatchHistory", function()
 		local history = newHistory(cloud)
 		local oldCursors = { { s = 1, k = { e = 1, g = 1, n = 1 } } }
 		local newCursors = { { s = 1, k = { e = 1, g = 2, n = 1 } } }
-		history:writeAsync(1, 1, { "a", "b" }, oldCursors, 1, inSeconds(60))
-		history:writeAsync(1, 2, { "c" }, newCursors, 2, inSeconds(60))
+		history:writeAsync(1, 1, { "a", "b" }, oldCursors, 1, 60)
+		history:writeAsync(1, 2, { "c" }, newCursors, 2, 60)
 
 		local loaded = newHistory(cloud):loadAsync()
 		table.sort(loaded.ticketIds)
@@ -74,16 +74,15 @@ describe("MatchHistory", function()
 	it("loads the latest expiry of any entry", function()
 		local cloud = fakes.newCloud()
 		local history = newHistory(cloud)
-		local latest = inSeconds(600)
-		history:writeAsync(1, 1, { "a" }, {}, 1, latest)
-		history:writeAsync(1, 2, { "b" }, {}, 1, inSeconds(60))
+		history:writeAsync(1, 1, { "a" }, {}, 1, 600)
+		history:writeAsync(1, 2, { "b" }, {}, 1, 60)
 
-		expect(newHistory(cloud):loadAsync().untilMs).toBe(latest)
+		expect(newHistory(cloud):loadAsync().untilMs).toBe(inSeconds(600))
 	end)
 
 	it("loads the shard count from a tick that matched nothing", function()
 		local cloud = fakes.newCloud()
-		newHistory(cloud):writeAsync(1, 1, {}, {}, 4, inSeconds(60))
+		newHistory(cloud):writeAsync(1, 1, {}, {}, 4, 60)
 
 		local loaded = newHistory(cloud):loadAsync()
 		expect(loaded.ticketIds).toEqual({})
@@ -96,14 +95,14 @@ describe("MatchHistory", function()
 		for index = 1, 2000 do
 			table.insert(ticketIds, HttpService:GenerateGUID(false) .. index)
 		end
-		newHistory(cloud):writeAsync(1, 1, ticketIds, {}, 1, inSeconds(60))
+		newHistory(cloud):writeAsync(1, 1, ticketIds, {}, 1, 60)
 
 		expect(#newHistory(cloud):loadAsync().ticketIds).toBe(2000)
 	end)
 
 	it("expires entries", function()
 		local cloud = fakes.newCloud()
-		newHistory(cloud):writeAsync(1, 1, { "a" }, {}, 1, inSeconds(5))
+		newHistory(cloud):writeAsync(1, 1, { "a" }, {}, 1, 5)
 		fakes.advance(6)
 
 		expect(newHistory(cloud):loadAsync().ticketIds).toEqual({})
