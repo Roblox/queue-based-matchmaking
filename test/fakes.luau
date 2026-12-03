@@ -134,6 +134,13 @@ function fakes.newCloud()
 	end
 
 	local hashMaps = {}
+	local readsByMapName: { [string]: number } = {}
+
+	-- How many times GetAsync was called on the hash map named mapName, failed calls included.
+	function cloud.countReads(mapName: string): number
+		return readsByMapName[mapName] or 0
+	end
+
 	local function getHashMap(_, name: string)
 		if hashMaps[name] then
 			return hashMaps[name]
@@ -141,6 +148,7 @@ function fakes.newCloud()
 		local entries: { [string]: any } = {}
 		local map = {}
 		function map:GetAsync(key: string)
+			readsByMapName[name] = (readsByMapName[name] or 0) + 1
 			maybeFail("GetAsync")
 			local entry = entries[key]
 			return if isLive(entry) then copy(entry.value) else nil

@@ -372,6 +372,30 @@ describe("Notifications", function()
 		end)
 	end)
 
+	describe("checks interrupted by unsubscribing", function()
+		it("stops reading once the match topic unsubscribes during a check", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local _, receiver = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+			leader.publishTick(1, {})
+			-- Ticks 2 and 3 are lost, heartbeats included, so tick 4's heartbeat starts the only check.
+			cloud.dropNext("mm_notifs_", 2)
+			cloud.dropNext("mm_heartbeats_", 2)
+			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
+			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
+
+			-- The check's read of tick 3 is slow, and the topic unsubscribes while it's in flight.
+			cloud.waitNext("GetAsync", 10)
+			leader.publishTick(4, {})
+			receiver:setNeeded(false)
+			fakes.advance(12)
+
+			expect(cloud.countReads("mm_notifs_archive_pool_1_3")).toBe(1)
+			expect(cloud.countReads("mm_notifs_archive_pool_1_2")).toBe(0)
+			receiver:close()
+		end)
+	end)
+
 	describe("read failures and bad messages", function()
 		it("retries reading a tick's matches after the read fails", function()
 			local cloud, warnings = fakes.newCloud(), {}
@@ -522,6 +546,46 @@ describe("Notifications", function()
 			for gen = 2, 8 do
 				expect(received.matchIds[`match-{gen}`]).toBe(1)
 			end
+			expect(warnings).toEqual({})
+		end)
+
+		it("stops walking back at a match notification the archive has expired", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			newReceiver(cloud, warnings, "a")
+			local shard = NotificationUtils.getShard("a")
+			local function publishHeartbeat(gen: number, cursorKey: Types.MessageKey?)
+				local heartbeat: Types.Heartbeat = {
+					t = "Heartbeat",
+					k = { e = ERA, g = gen, n = 0 },
+					c = if cursorKey then { { s = shard, k = cursorKey } } else {},
+					s = { lobbyCount = 0, ticketCount = 0 },
+					i = 1,
+					r = false,
+				}
+				local topic = NotificationUtils.getHeartbeatTopic("pool")
+				fakes.spawn(cloud.MessagingService.PublishAsync, cloud.MessagingService, topic, heartbeat)
+				fakes.advance(1)
+			end
+			publishHeartbeat(1, nil)
+
+			-- Tick 3 had two messages and only the first is still archived, so tick 2's has expired too.
+			local first: Types.MatchNotification = {
+				t = "Match",
+				k = { e = ERA, g = 3, n = 1 },
+				p = { e = ERA, g = 2, n = 1 },
+				f = 1,
+				l = 1,
+				i = 1,
+				b = buffer.tostring(EncodingService:Base64Encode(buffer.create(48))),
+			}
+			NotificationArchive.new("pool", cloud.MemoryStoreService):writeAsync(shard, first)
+			publishHeartbeat(4, { e = ERA, g = 3, n = 2 })
+
+			expect(cloud.countReads("mm_notifs_archive_pool_1_3")).toBe(2)
+			expect(cloud.countReads("mm_notifs_archive_pool_1_2")).toBe(0)
+			-- Tick 3 is checked, so the same cursor doesn't read it again.
+			publishHeartbeat(5, { e = ERA, g = 3, n = 2 })
+			expect(cloud.countReads("mm_notifs_archive_pool_1_3")).toBe(2)
 			expect(warnings).toEqual({})
 		end)
 
