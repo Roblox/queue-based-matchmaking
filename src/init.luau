@@ -59,8 +59,8 @@ function QueueBasedMatchmaking.registerAsync(poolName: string, options: Matchmak
 	return result
 end
 
-function QueueBasedMatchmaking.getMatchDataAsync(matchId: string): { [string]: any }
-	return MatchLookup.new(services.MemoryStoreService):getMatchDataAsync(matchId)
+function QueueBasedMatchmaking.getMatchAsync(matchId: string): Match
+	return MatchLookup.new(services.MemoryStoreService):getMatchAsync(matchId)
 end
 
 return table.freeze(QueueBasedMatchmaking)

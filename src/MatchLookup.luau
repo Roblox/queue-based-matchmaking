@@ -44,15 +44,15 @@ local function getLookupMap(self: MatchLookup): MemoryStoreHashMap
 end
 
 function MatchLookup.writeAsync(self: MatchLookup, match: Types.Match)
-	getLookupMap(self):SetAsync(match.matchId, match.matchData, EXPIRATION_SECONDS)
+	getLookupMap(self):SetAsync(match.matchId, match, EXPIRATION_SECONDS)
 end
 
-function MatchLookup.getMatchDataAsync(self: MatchLookup, matchId: string): { [string]: any }
-	local matchData = getLookupMap(self):GetAsync(matchId)
-	if matchData == nil then
-		error(`match data for {matchId} not found`)
+function MatchLookup.getMatchAsync(self: MatchLookup, matchId: string): Types.Match
+	local match = getLookupMap(self):GetAsync(matchId)
+	if match == nil then
+		error(`match {matchId} not found`)
 	end
-	return matchData
+	return match
 end
 
 return MatchLookup

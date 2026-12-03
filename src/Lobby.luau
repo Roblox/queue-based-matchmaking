@@ -355,7 +355,9 @@ function Lobby.applyMatch(self: Lobby, match: Types.Match)
 		end
 		local onMatchFound = self.options.onMatchFound
 		if onMatchFound then
-			spawnUserCallback(self, "onMatchFound", onMatchFound, match, table.freeze(ticketsInLobby))
+			for _, ticket in ticketsInLobby do
+				spawnUserCallback(self, "onMatchFound", onMatchFound, ticket, match)
+			end
 		end
 	end)
 end

@@ -256,20 +256,20 @@ local function tryCommitAsync(
 	end
 
 	local nowMs = self.dateTime.now().UnixTimestampMillis
-	local historyUntilMs = nowMs + self.options.ticketDurationSeconds * 1000
+	local historySeconds = math.ceil(self.options.ticketDurationSeconds)
 	for _, ticketId in matchedTicketIds do
 		-- validateProposal only accepts tickets in the pool.
 		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
 		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
 		self.pool:remove(ticketId, expiresAtMs)
-		historyUntilMs = math.max(historyUntilMs, expiresAtMs)
+		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
 	end
 	local results = Utils.runAllAsync({
 		function()
 			self.publisher:publishAsync(plan)
 		end,
 		function()
-			self.history:writeAsync(era, gen, matchedTicketIds, plan.cursors, shardCount, historyUntilMs)
+			self.history:writeAsync(era, gen, matchedTicketIds, plan.cursors, shardCount, historySeconds)
 		end,
 	})
 	for _, result in results do

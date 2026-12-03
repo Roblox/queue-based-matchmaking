@@ -64,8 +64,8 @@ describe("Matchmaker across servers", function()
 		expect(#a.found).toBe(1)
 		expect(#b.found).toBe(1)
 		expect(a.found[1].match.matchId).toBe(b.found[1].match.matchId)
-		expect(a.found[1].tickets[1].id).toBe(ticketA.id)
-		expect(b.found[1].tickets[1].id).toBe(ticketB.id)
+		expect(a.found[1].ticket.id).toBe(ticketA.id)
+		expect(b.found[1].ticket.id).toBe(ticketB.id)
 		expect(table.isfrozen(a.found[1].match)).toBe(true)
 		expect(a.warnings).toEqual({})
 		expect(b.warnings).toEqual({})
@@ -109,6 +109,24 @@ describe("Matchmaker across servers", function()
 		expect(b.found[1].match.matchId).toBe(c.found[1].match.matchId)
 	end)
 
+	it("lets another server lead when the first one to run has a restart scheduled", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		a.register(fakes.pairUp)
+		b.register(fakes.pairUp)
+		a.scheduleRestart()
+
+		-- a runs for leader first, then b joins the same election.
+		addTicket(a)
+		addTicket(b)
+		fakes.advance(15)
+
+		expect(a.matchmaker.leader.isLeader).toBe(false)
+		expect(b.matchmaker.leader.isLeader).toBe(true)
+		expect(#a.found).toBe(1)
+		expect(#b.found).toBe(1)
+	end)
+
 	it("retries the election after a failed write", function()
 		local cloud = fakes.newCloud()
 		cloud.failNext("UpdateAsync", 2)
@@ -142,7 +160,7 @@ describe("Matchmaker across servers", function()
 		addTicket(b)
 		fakes.advance(15)
 		expect(#a.found).toBe(1)
-		expect(a.found[1].tickets[1].id).toBe(ticket.id)
+		expect(a.found[1].ticket.id).toBe(ticket.id)
 	end)
 
 	it("returns true from only one of two overlapping removals", function()
@@ -182,7 +200,7 @@ describe("Matchmaker across servers", function()
 
 		expect(remove.ok).toBe(true)
 		expect(remove.value).toBe(false)
-		expect(a.found[1].tickets[1].id).toBe(ticket.id)
+		expect(a.found[1].ticket.id).toBe(ticket.id)
 	end)
 
 	it("fails an unmatched ticket with Expired", function()
@@ -211,15 +229,14 @@ describe("Matchmaker across servers", function()
 		addTicket(a)
 		fakes.advance(15)
 
-		local valueByStat = {}
+		local valueByEventName = {}
 		for _, event in a.analyticsEvents do
 			expect(event.player).toBe(player)
-			expect(event.name).toBe("QBMM_Stats")
-			expect(event.fields.CustomField01).toBe("pool_Default")
-			valueByStat[event.fields.CustomField02] = event.value
+			expect(event.fields).toEqual({ CustomField01 = "Pool - pool_Default" })
+			valueByEventName[event.name] = event.value
 		end
-		expect(valueByStat.LobbyCount).toBe(1)
-		expect(valueByStat.TicketCount).toBe(1)
+		expect(valueByEventName.MatchmakingLobbyCount).toBe(1)
+		expect(valueByEventName.MatchmakingTicketCount).toBe(1)
 		expect(b.analyticsEvents).toEqual({})
 		expect(a.warnings).toEqual({})
 	end)

@@ -237,18 +237,19 @@ local function logStats(self: NotificationPublisher, stats: Types.Stats)
 	if player == nil then
 		return
 	end
-	local values: { [string]: number? } = {
-		LobbyCount = stats.lobbyCount,
-		TicketCount = stats.ticketCount,
-		TicketsEnqueuedPerSecond = stats.ticketsEnqueuedPerSecond,
+	local valueByEventName: { [string]: number } = {
+		MatchmakingLobbyCount = stats.lobbyCount,
+		MatchmakingTicketCount = stats.ticketCount,
 	}
-	-- One event name for every stat, since an experience can have only 100.
+	if stats.ticketsEnqueuedPerSecond then
+		valueByEventName.MatchmakingTicketsPerSecond = stats.ticketsEnqueuedPerSecond
+	end
+	local fields = {
+		[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = `Pool - {self.poolName}`,
+	}
 	local ok, err: any = pcall(function()
-		for name, value in values do
-			self.analyticsService:LogCustomEvent(player, "QBMM_Stats", value, {
-				[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = self.poolName,
-				[Enum.AnalyticsCustomFieldKeys.CustomField02.Name] = name,
-			})
+		for eventName, value in valueByEventName do
+			self.analyticsService:LogCustomEvent(player, eventName, value, fields)
 		end
 	end)
 	if not ok then
