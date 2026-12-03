@@ -20,9 +20,9 @@
 -- SOFTWARE.
 
 --[[
-	Receives matches for a set of lobby ids. Each lobby id's matches arrive on its shard's topic. MessagingService
-	can drop messages, so missed ones are read back from NotificationArchive. A shard's recovery never goes below
-	its floor, the start of the gen in which it subscribed.
+	Receives matches for one lobby id on its shard's topic, subscribing only while they're needed. MessagingService
+	can drop messages, so missed ones are read back from NotificationArchive. Recovery never goes below the floor,
+	the start of the gen in which the topic subscribed.
 --]]
 
 local BloomFilter = require(script.Parent.BloomFilter)
@@ -52,27 +52,25 @@ export type Listener = {
 	onNotification: (notification: Types.Notification, isNewest: boolean) -> (),
 }
 
-type ShardState = {
-	connection: RBXScriptConnection?,
-	isSubscribing: boolean,
-	unsubscribeTimer: thread?,
-	readyWaiters: { thread },
-	floorKey: MessageKey?,
-}
-
 export type NotificationReceiver = typeof(setmetatable(
 	{} :: {
 		poolName: string,
+		lobbyId: string,
+		shard: number,
 		listener: Listener,
 		results: MatchResults.MatchResults,
 		subscribeError: string?,
 		heartbeatConnection: RBXScriptConnection?,
+		matchConnection: RBXScriptConnection?,
+		isNeeded: boolean,
+		isSubscribing: boolean,
+		unsubscribeTimer: thread?,
+		readyWaiters: { thread },
+		floorKey: MessageKey?,
 		isClosed: boolean,
 		newestKey: MessageKey?,
 		newestHeartbeatKey: MessageKey?,
 		stats: Types.Stats?,
-		lobbyIds: { [string]: boolean },
-		shards: { ShardState },
 		-- Match notifications this server has, so recovery only reads the ones it missed from the archive.
 		seen: { [string]: boolean },
 		-- Oldest first. Entries expire with the archive, since recovery can't read back further than that.
@@ -88,6 +86,7 @@ export type NotificationReceiver = typeof(setmetatable(
 
 function NotificationReceiver.new(
 	poolName: string,
+	lobbyId: string,
 	listener: Listener,
 	results: MatchResults.MatchResults,
 	archive: NotificationArchive.NotificationArchive,
@@ -95,28 +94,24 @@ function NotificationReceiver.new(
 	encodingService: any,
 	logger: Services.Logger
 ): NotificationReceiver
-	local shards = {}
-	for _ = 1, Constants.NOTIFICATION_TOPIC_SHARD_COUNT do
-		table.insert(shards, {
-			connection = nil,
-			isSubscribing = false,
-			unsubscribeTimer = nil,
-			readyWaiters = {},
-			floorKey = nil,
-		})
-	end
 	return setmetatable({
 		poolName = poolName,
+		lobbyId = lobbyId,
+		shard = NotificationUtils.getShard(lobbyId),
 		listener = listener,
 		results = results,
 		subscribeError = nil,
 		heartbeatConnection = nil,
+		matchConnection = nil,
+		isNeeded = false,
+		isSubscribing = false,
+		unsubscribeTimer = nil,
+		readyWaiters = {},
+		floorKey = nil,
 		isClosed = false,
 		newestKey = nil,
 		newestHeartbeatKey = nil,
 		stats = nil,
-		lobbyIds = {},
-		shards = shards,
 		seen = {},
 		seenOrder = {},
 		inFlightIds = {},
@@ -129,11 +124,6 @@ end
 
 local function formatMessageKey(key: MessageKey): string
 	return `{key.e}_{key.g}_{key.n}`
-end
-
--- Message numbers count within a shard, so the same key appears on every shard.
-local function getSeenId(shard: number, key: MessageKey): string
-	return `{shard}_{formatMessageKey(key)}`
 end
 
 local function compareMessageKeys(a: MessageKey, b: MessageKey): number
@@ -149,24 +139,10 @@ local function genFloor(key: MessageKey): MessageKey
 	return { e = key.e, g = key.g, n = 0 }
 end
 
-local function getLobbyIdsOnShard(self: NotificationReceiver, shard: number): { string }
-	local lobbyIds = {}
-	for lobbyId in self.lobbyIds do
-		if NotificationUtils.getShard(lobbyId) == shard then
-			table.insert(lobbyIds, lobbyId)
-		end
-	end
-	return lobbyIds
-end
-
-local function isShardNeeded(self: NotificationReceiver, shard: number): boolean
-	return #getLobbyIdsOnShard(self, shard) > 0
-end
-
 -- The topic can subscribe before any notification arrives, leaving no key to set the floor from.
-local function initFloor(state: ShardState, key: MessageKey)
-	if state.floorKey == nil then
-		state.floorKey = genFloor(key)
+local function initFloor(self: NotificationReceiver, key: MessageKey)
+	if self.floorKey == nil then
+		self.floorKey = genFloor(key)
 	end
 end
 
@@ -238,12 +214,7 @@ local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, pa
 end
 
 -- The listener ignores matches for tickets it doesn't hold, so delivering one twice is harmless.
-local function dispatchMatches(
-	self: NotificationReceiver,
-	notification: Types.MatchNotification,
-	lobbyIds: { string },
-	seenId: string
-)
+local function dispatchMatches(self: NotificationReceiver, notification: Types.MatchNotification, seenId: string)
 	local key = notification.k
 	local ok, bloom = pcall(self.encodingService.Base64Decode, self.encodingService, buffer.fromstring(notification.b))
 	if not ok or buffer.len(bloom) == 0 then
@@ -251,51 +222,43 @@ local function dispatchMatches(
 		return
 	end
 	for partitionNumber = notification.f, notification.l do
-		for _, lobbyId in lobbyIds do
-			if BloomFilter.contains(bloom, NotificationUtils.getPairKey(lobbyId, partitionNumber)) then
-				task.spawn(applyMatchesAsync, self, key, partitionNumber, seenId)
-				break
-			end
+		if BloomFilter.contains(bloom, NotificationUtils.getPairKey(self.lobbyId, partitionNumber)) then
+			task.spawn(applyMatchesAsync, self, key, partitionNumber, seenId)
 		end
 	end
 end
 
-local function processMatch(self: NotificationReceiver, shard: number, notification: Types.MatchNotification): boolean
-	local seenId = getSeenId(shard, notification.k)
+local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification): boolean
+	local seenId = formatMessageKey(notification.k)
 	if not markSeen(self, seenId) then
 		return false
 	end
-	dispatchMatches(self, notification, getLobbyIdsOnShard(self, shard), seenId)
+	dispatchMatches(self, notification, seenId)
 	return true
 end
 
-local function aboveFloor(state: ShardState, key: MessageKey): boolean
-	local floorKey = state.floorKey
+local function aboveFloor(self: NotificationReceiver, key: MessageKey): boolean
+	local floorKey = self.floorKey
 	return floorKey ~= nil and compareMessageKeys(key, floorKey) > 0
 end
 
-local function isReceivingMatches(self: NotificationReceiver, shard: number): boolean
-	return self.shards[shard].connection ~= nil and isShardNeeded(self, shard)
+local function isReceivingMatches(self: NotificationReceiver): boolean
+	return self.matchConnection ~= nil and self.isNeeded
 end
 
-local function recoverMessageAsync(self: NotificationReceiver, shard: number, key: MessageKey): Types.MatchNotification?
-	local id = getSeenId(shard, key)
-	if
-		not isReceivingMatches(self, shard)
-		or not aboveFloor(self.shards[shard], key)
-		or self.seen[id]
-		or self.inFlightIds[id]
-	then
+local function recoverMessageAsync(self: NotificationReceiver, key: MessageKey): Types.MatchNotification?
+	local id = formatMessageKey(key)
+	if not isReceivingMatches(self) or not aboveFloor(self, key) or self.seen[id] or self.inFlightIds[id] then
 		return nil
 	end
 	self.inFlightIds[id] = true
-	local ok, notification = pcall(self.archive.readAsync, self.archive, shard, key)
+	local ok, notification = pcall(self.archive.readAsync, self.archive, self.shard, key)
 	self.inFlightIds[id] = nil
 	if not ok then
-		self.logger:Warn(`failed to read notification archive at {id}: {notification}`)
+		self.logger:Warn(`failed to read notification archive at {self.shard}_{id}: {notification}`)
 		return nil
 	end
-	if notification == nil or not processMatch(self, shard, notification) then
+	if notification == nil or not processMatch(self, notification) then
 		return nil
 	end
 	return notification
@@ -303,7 +266,7 @@ end
 
 -- Recovers key's gen up to key, then follows previousKey back while it keeps finding missed messages.
 -- A gen with nothing new was already walked back from when its messages arrived.
-local function recoverAsync(self: NotificationReceiver, shard: number, key: MessageKey)
+local function recoverAsync(self: NotificationReceiver, key: MessageKey)
 	local current = key
 	for _ = 1, MAX_RECOVERY_GENS do
 		local recovered: { Types.MatchNotification } = {}
@@ -311,7 +274,7 @@ local function recoverAsync(self: NotificationReceiver, shard: number, key: Mess
 		for messageNumber = 1, current.n do
 			local sibling = { e = current.e, g = current.g, n = messageNumber }
 			table.insert(tasks, function()
-				local notification = recoverMessageAsync(self, shard, sibling)
+				local notification = recoverMessageAsync(self, sibling)
 				if notification then
 					table.insert(recovered, notification)
 				end
@@ -319,41 +282,39 @@ local function recoverAsync(self: NotificationReceiver, shard: number, key: Mess
 		end
 		Utils.runAllAsync(tasks)
 		local previousKey = if #recovered > 0 then recovered[1].p else nil
-		if previousKey == nil or not aboveFloor(self.shards[shard], previousKey) then
+		if previousKey == nil or not aboveFloor(self, previousKey) then
 			return
 		end
 		current = previousKey
 	end
 end
 
-local function recoverFrom(self: NotificationReceiver, shard: number, key: MessageKey?)
-	if key and aboveFloor(self.shards[shard], key) then
-		task.spawn(recoverAsync, self, shard, key)
+local function recoverFrom(self: NotificationReceiver, key: MessageKey?)
+	if key and aboveFloor(self, key) then
+		task.spawn(recoverAsync, self, key)
 	end
 end
 
-local function onMatchMessage(self: NotificationReceiver, shard: number, notification: Types.MatchNotification)
-	local state = self.shards[shard]
-	initFloor(state, notification.k)
+local function onMatchMessage(self: NotificationReceiver, notification: Types.MatchNotification)
+	initFloor(self, notification.k)
 	observe(self, notification)
-	if processMatch(self, shard, notification) then
-		recoverFrom(self, shard, notification.p)
+	if processMatch(self, notification) then
+		recoverFrom(self, notification.p)
 	end
 end
 
 -- The cursor catches a lost newest message, which no later message points back to.
 local function onHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbeat)
 	observe(self, heartbeat)
+	if not isReceivingMatches(self) then
+		return
+	end
 	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a floor
 	-- below it to be recovered if it's dropped.
-	for shard, state in self.shards do
-		if isReceivingMatches(self, shard) then
-			initFloor(state, heartbeat.k)
-		end
-	end
+	initFloor(self, heartbeat.k)
 	for _, cursor in heartbeat.c do
-		if self.shards[cursor.s] and isReceivingMatches(self, cursor.s) then
-			recoverFrom(self, cursor.s, cursor.k)
+		if cursor.s == self.shard then
+			recoverFrom(self, cursor.k)
 		end
 	end
 end
@@ -372,6 +333,10 @@ local function subscribeWithRetryAsync(
 		end)
 		if ok then
 			self.logger:Info(`subscribed to {topicName}`)
+			if self.isClosed then
+				result:Disconnect()
+				return nil
+			end
 			return result
 		end
 		self.subscribeError = tostring(result)
@@ -383,92 +348,64 @@ local function subscribeWithRetryAsync(
 end
 
 local function subscribeHeartbeatsAsync(self: NotificationReceiver)
-	local topicName = NotificationUtils.getHeartbeatTopic(self.poolName)
-	local connection = subscribeWithRetryAsync(self, topicName, function(heartbeat: Types.Heartbeat)
-		onHeartbeat(self, heartbeat)
-	end, function()
-		return not self.isClosed
-	end)
-	if connection and self.isClosed then
-		connection:Disconnect()
-	else
-		self.heartbeatConnection = connection
-	end
-end
-
--- Messages from before this gen were published while no lobby id on the shard was watched, so none are for them.
-local function raiseFloor(self: NotificationReceiver, state: ShardState)
-	local newestKey = self.newestKey
-	if newestKey then
-		state.floorKey = genFloor(newestKey)
-	end
-end
-
--- Delayed so a shard needed again soon keeps the subscription.
-local function scheduleUnsubscribe(self: NotificationReceiver, shard: number)
-	local state = self.shards[shard]
-	if state.connection == nil or state.unsubscribeTimer then
-		return
-	end
-	state.unsubscribeTimer = task.delay(MATCH_UNSUBSCRIBE_DELAY_SECONDS, function()
-		state.unsubscribeTimer = nil
-		local connection = state.connection
-		if connection then
-			connection:Disconnect()
-			state.connection = nil
-			self.logger:Info(`unsubscribed from {NotificationUtils.getTopic(self.poolName, shard)}`)
+	self.heartbeatConnection = subscribeWithRetryAsync(
+		self,
+		NotificationUtils.getHeartbeatTopic(self.poolName),
+		function(heartbeat: Types.Heartbeat)
+			onHeartbeat(self, heartbeat)
+		end,
+		function()
+			return not self.isClosed
 		end
-	end)
+	)
 end
 
-local function wakeReadyWaiters(state: ShardState, isReady: boolean)
-	local waiters = state.readyWaiters
-	state.readyWaiters = {}
+local function wakeReadyWaiters(self: NotificationReceiver, isReady: boolean)
+	local waiters = self.readyWaiters
+	self.readyWaiters = {}
 	for _, waiter in waiters do
 		task.spawn(waiter, isReady)
 	end
 end
 
-local function subscribeMatchesAsync(self: NotificationReceiver, shard: number)
-	local state = self.shards[shard]
-	local topicName = NotificationUtils.getTopic(self.poolName, shard)
-	local connection = subscribeWithRetryAsync(self, topicName, function(notification: Types.MatchNotification)
-		onMatchMessage(self, shard, notification)
-	end, function()
-		return isShardNeeded(self, shard) and not self.isClosed
+-- Delayed so matches needed again soon keep the subscription.
+local function scheduleUnsubscribe(self: NotificationReceiver)
+	if self.matchConnection == nil or self.unsubscribeTimer then
+		return
+	end
+	self.unsubscribeTimer = task.delay(MATCH_UNSUBSCRIBE_DELAY_SECONDS, function()
+		self.unsubscribeTimer = nil
+		local connection = self.matchConnection
+		if connection then
+			connection:Disconnect()
+			self.matchConnection = nil
+			self.logger:Info(`unsubscribed from {NotificationUtils.getTopic(self.poolName, self.shard)}`)
+		end
 	end)
-	state.isSubscribing = false
-	if connection and self.isClosed then
-		connection:Disconnect()
-		return
-	elseif connection == nil then
-		return
-	end
-	state.connection = connection
-	state.floorKey = nil
-	raiseFloor(self, state)
-	wakeReadyWaiters(state, true)
-	if not isShardNeeded(self, shard) then
-		scheduleUnsubscribe(self, shard)
-	end
 end
 
-local function reconcile(self: NotificationReceiver)
-	if self.isClosed then
+local function subscribeMatchesAsync(self: NotificationReceiver)
+	local connection = subscribeWithRetryAsync(
+		self,
+		NotificationUtils.getTopic(self.poolName, self.shard),
+		function(notification: Types.MatchNotification)
+			onMatchMessage(self, notification)
+		end,
+		function()
+			return self.isNeeded and not self.isClosed
+		end
+	)
+	self.isSubscribing = false
+	if connection == nil then
 		return
 	end
-	for shard, state in self.shards do
-		if not isShardNeeded(self, shard) then
-			scheduleUnsubscribe(self, shard)
-		elseif state.unsubscribeTimer then
-			task.cancel(state.unsubscribeTimer)
-			state.unsubscribeTimer = nil
-			raiseFloor(self, state)
-		elseif state.connection == nil and not state.isSubscribing then
-			state.isSubscribing = true
-			-- Not task.defer, which Jest's fake timers don't control.
-			task.delay(0, task.spawn, subscribeMatchesAsync, self, shard)
-		end
+	self.matchConnection = connection
+	-- Messages from before this gen were published while matches weren't needed, so none are for this server.
+	local newestKey = self.newestKey
+	self.floorKey = if newestKey then genFloor(newestKey) else nil
+	wakeReadyWaiters(self, true)
+	if not self.isNeeded then
+		scheduleUnsubscribe(self)
 	end
 end
 
@@ -476,27 +413,35 @@ function NotificationReceiver.start(self: NotificationReceiver)
 	task.spawn(subscribeHeartbeatsAsync, self)
 end
 
--- Matches are only received for these lobby ids.
-function NotificationReceiver.setLobbyIds(self: NotificationReceiver, lobbyIds: { [string]: boolean })
-	self.lobbyIds = lobbyIds
-	reconcile(self)
+-- Matches are only received while needed, so MessagingService quota isn't spent on a server with no tickets.
+function NotificationReceiver.setNeeded(self: NotificationReceiver, isNeeded: boolean)
+	self.isNeeded = isNeeded
+	if self.isClosed then
+		return
+	elseif not isNeeded then
+		scheduleUnsubscribe(self)
+	elseif self.unsubscribeTimer then
+		task.cancel(self.unsubscribeTimer)
+		self.unsubscribeTimer = nil
+	elseif self.matchConnection == nil and not self.isSubscribing then
+		self.isSubscribing = true
+		task.spawn(subscribeMatchesAsync, self)
+	end
 end
 
--- Waits until matches for lobbyId can arrive. Call it after setLobbyIds includes lobbyId.
-function NotificationReceiver.tryWaitUntilReadyAsync(self: NotificationReceiver, lobbyId: string): (boolean, string?)
+-- Waits until matches for the lobby can arrive. Call it after setNeeded(true).
+function NotificationReceiver.tryWaitUntilReadyAsync(self: NotificationReceiver): (boolean, string?)
 	if self.isClosed then
 		return false, self.subscribeError
-	end
-	local state = self.shards[NotificationUtils.getShard(lobbyId)]
-	if state.connection then
+	elseif self.matchConnection then
 		return true, nil
 	end
 	local thread = coroutine.running()
-	table.insert(state.readyWaiters, thread)
+	table.insert(self.readyWaiters, thread)
 	local timeout = task.delay(SUBSCRIBE_TIMEOUT_SECONDS, function()
-		local index = table.find(state.readyWaiters, thread)
+		local index = table.find(self.readyWaiters, thread)
 		if index then
-			table.remove(state.readyWaiters, index)
+			table.remove(self.readyWaiters, index)
 			task.spawn(thread, false)
 		end
 	end)
@@ -510,22 +455,19 @@ end
 function NotificationReceiver.close(self: NotificationReceiver)
 	self.isClosed = true
 	self.subscribeError = "the pool was unregistered"
+	if self.unsubscribeTimer then
+		task.cancel(self.unsubscribeTimer)
+		self.unsubscribeTimer = nil
+	end
 	if self.heartbeatConnection then
 		self.heartbeatConnection:Disconnect()
 		self.heartbeatConnection = nil
 	end
-	for _, state in self.shards do
-		if state.unsubscribeTimer then
-			task.cancel(state.unsubscribeTimer)
-			state.unsubscribeTimer = nil
-		end
-		if state.connection then
-			state.connection:Disconnect()
-			state.connection = nil
-		end
-		wakeReadyWaiters(state, false)
+	if self.matchConnection then
+		self.matchConnection:Disconnect()
+		self.matchConnection = nil
 	end
-	self.lobbyIds = {}
+	wakeReadyWaiters(self, false)
 	self.logger:Info("closed")
 end
 

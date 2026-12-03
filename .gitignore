@@ -1,6 +1,6 @@
 Packages/
 ServerPackages/
-DevPackages/
+DevPackages
 
 # --- LEAVE THIS IN YOUR PACKAGES REPO ---
 wally.lock

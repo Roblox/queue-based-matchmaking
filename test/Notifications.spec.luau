@@ -95,20 +95,13 @@ local function newLeader(cloud, warnings)
 	return leader
 end
 
-local function watch(receiver, lobbyIds: { string })
-	local watched = {}
-	for _, lobbyId in lobbyIds do
-		watched[lobbyId] = true
-	end
-	receiver:setLobbyIds(watched)
-end
-
--- A lobby server's side, watching lobbyIds. Counts how many times each match id arrives.
-local function newReceiver(cloud, warnings, lobbyIds: { string })
+-- A lobby server's side for lobbyId. Counts how many times each match id arrives.
+local function newReceiver(cloud, warnings, lobbyId: string)
 	local received = { matchIds = {} :: { [string]: number } }
 	local logger = newLogger(warnings)
 	local receiver = NotificationReceiver.new(
 		"pool",
+		lobbyId,
 		{
 			onMatch = function(match)
 				received.matchIds[match.matchId] = (received.matchIds[match.matchId] or 0) + 1
@@ -122,26 +115,15 @@ local function newReceiver(cloud, warnings, lobbyIds: { string })
 		logger
 	)
 	receiver:start()
-	watch(receiver, lobbyIds)
+	receiver:setNeeded(true)
 	fakes.advance(1)
 	return received, receiver
 end
 
--- A lobby id whose matches arrive on shard's topic.
-local function lobbyOnShard(shard: number, name: string): string
-	for index = 1, 1000 do
-		local lobbyId = `{name}{index}`
-		if NotificationUtils.getShard(lobbyId) == shard then
-			return lobbyId
-		end
-	end
-	error(`no lobby id on shard {shard}`)
-end
-
 -- Returns everything tryWaitUntilReadyAsync returns, once it does.
-local function waitUntilReady(receiver, lobbyId: string)
+local function waitUntilReady(receiver)
 	return fakes.spawn(function()
-		return { receiver:tryWaitUntilReadyAsync(lobbyId) }
+		return { receiver:tryWaitUntilReadyAsync() }
 	end)
 end
 
@@ -163,30 +145,26 @@ describe("Notifications", function()
 		jest.useRealTimers()
 	end)
 
-	it("delivers every match of a busy tick to the lobbies it's for", function()
+	it("delivers a lobby's match from the last message of a busy tick", function()
 		local cloud, warnings = fakes.newCloud(), {}
-		local matches, lobbyIds = {}, {}
-		for index = 1, 600 do
-			local lobbyId = HttpService:GenerateGUID(false)
-			table.insert(lobbyIds, lobbyId)
-			table.insert(matches, { matchId = `match-{index}`, lobbyId = lobbyId })
+		-- Enough lobbies that the lobby's shard needs several messages, with the lobby's match in the last one.
+		local matches = {}
+		for index = 1, 1500 do
+			table.insert(matches, { matchId = `match-{index}`, lobbyId = HttpService:GenerateGUID(false) })
 		end
-		local received = newReceiver(cloud, warnings, lobbyIds)
+		table.insert(matches, { matchId = "mine", lobbyId = "a" })
+		local received = newReceiver(cloud, warnings, "a")
 
 		newLeader(cloud, warnings).publishTick(1, matches)
 		fakes.advance(5)
 
-		-- A partition named on several shards' messages is read once for each, and lobbies ignore a match they
-		-- already applied, so a match can arrive more than once.
-		for _, match in matches do
-			expect(received.matchIds[match.matchId]).toBeGreaterThanOrEqual(1)
-		end
+		expect(received.matchIds.mine).toBe(1)
 		expect(warnings).toEqual({})
 	end)
 
-	it("doesn't deliver matches to a server watching none of their lobbies", function()
+	it("doesn't deliver another lobby's matches", function()
 		local cloud, warnings = fakes.newCloud(), {}
-		local received = newReceiver(cloud, warnings, { "watched" })
+		local received = newReceiver(cloud, warnings, "watched")
 
 		newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "other" } })
 		fakes.advance(5)
@@ -196,7 +174,7 @@ describe("Notifications", function()
 
 	it("recovers a dropped match message after the next tick", function()
 		local cloud, warnings = fakes.newCloud(), {}
-		local received = newReceiver(cloud, warnings, { "a" })
+		local received = newReceiver(cloud, warnings, "a")
 		local leader = newLeader(cloud, warnings)
 
 		cloud.dropNext("mm_notifs_")
@@ -212,7 +190,7 @@ describe("Notifications", function()
 	describe("messages out of order", function()
 		it("delivers a match once when its message arrives twice", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received = newReceiver(cloud, warnings, { "a" })
+			local received = newReceiver(cloud, warnings, "a")
 
 			cloud.duplicateNext("mm_notifs_")
 			newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "a" } })
@@ -224,7 +202,7 @@ describe("Notifications", function()
 
 		it("delivers each match once when a tick's message arrives after the next tick's", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received = newReceiver(cloud, warnings, { "a" })
+			local received = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
 
 			cloud.delayNext("mm_notifs_", 15)
@@ -241,7 +219,7 @@ describe("Notifications", function()
 
 		it("keeps the newest stats when an older heartbeat arrives late", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local _, receiver = newReceiver(cloud, warnings, { "a" })
+			local _, receiver = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
 
 			cloud.delayNext("mm_heartbeats_", 15)
@@ -257,9 +235,9 @@ describe("Notifications", function()
 		it("retries a failed subscribe and then delivers matches", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			cloud.failNext("SubscribeAsync", 2)
-			local received, receiver = newReceiver(cloud, warnings, { "a" })
+			local received, receiver = newReceiver(cloud, warnings, "a")
 
-			local ready = waitUntilReady(receiver, "a")
+			local ready = waitUntilReady(receiver)
 			fakes.advance(5)
 			expect(ready.value).toEqual({ true })
 
@@ -269,24 +247,24 @@ describe("Notifications", function()
 			expect(#warnings).toBe(2)
 		end)
 
-		it("says why a lobby isn't ready when subscribing keeps failing", function()
+		it("says why it isn't ready when subscribing keeps failing", function()
 			local cloud = fakes.newCloud()
 			cloud.failNext("SubscribeAsync", 1000)
-			local _, receiver = newReceiver(cloud, {}, { "a" })
+			local _, receiver = newReceiver(cloud, {}, "a")
 
-			local ready = waitUntilReady(receiver, "a")
+			local ready = waitUntilReady(receiver)
 			fakes.advance(11)
 
 			expect(ready.value).toEqual({ false :: any, "fake SubscribeAsync failure" })
 			receiver:close()
 		end)
 
-		it("tells lobbies waiting to be ready that the receiver closed", function()
+		it("tells callers waiting to be ready that the receiver closed", function()
 			local cloud = fakes.newCloud()
 			cloud.failNext("SubscribeAsync", 1000)
-			local _, receiver = newReceiver(cloud, {}, { "a" })
+			local _, receiver = newReceiver(cloud, {}, "a")
 
-			local ready = waitUntilReady(receiver, "a")
+			local ready = waitUntilReady(receiver)
 			receiver:close()
 			fakes.advance(1)
 
@@ -295,7 +273,7 @@ describe("Notifications", function()
 
 		it("delivers nothing once closed", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received, receiver = newReceiver(cloud, warnings, { "a" })
+			local received, receiver = newReceiver(cloud, warnings, "a")
 
 			receiver:close()
 			newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "a" } })
@@ -304,51 +282,47 @@ describe("Notifications", function()
 			expect(received.matchIds).toEqual({})
 		end)
 
-		it("delivers a newly watched lobby's matches from then on, not ones from before", function()
+		it("doesn't recover matches published before it subscribed", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local a, b = lobbyOnShard(1, "a"), lobbyOnShard(2, "b")
-			local received, receiver = newReceiver(cloud, warnings, { a })
 			local leader = newLeader(cloud, warnings)
-			leader.publishTick(1, { { matchId = "before", lobbyId = b } })
+			leader.publishTick(1, { { matchId = "before", lobbyId = "a" } })
+			local received = newReceiver(cloud, warnings, "a")
+
+			-- The heartbeat's cursor points at the earlier match message, which is below the floor.
+			leader.publishTick(2, {})
+			fakes.advance(5)
+
+			expect(received.matchIds).toEqual({})
+		end)
+
+		it("doesn't recover matches published while matches weren't needed", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local received, receiver = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+			receiver:setNeeded(false)
+			fakes.advance(6)
+			leader.publishTick(1, { { matchId = "before", lobbyId = "a" } })
 			leader.publishTick(2, {})
 
-			watch(receiver, { a, b })
-			local ready = waitUntilReady(receiver, b)
+			receiver:setNeeded(true)
+			local ready = waitUntilReady(receiver)
 			fakes.advance(1)
 			expect(ready.value).toEqual({ true })
-			leader.publishTick(3, { { matchId = "after", lobbyId = b } })
+			leader.publishTick(3, { { matchId = "after", lobbyId = "a" } })
 			fakes.advance(5)
 
 			expect(received.matchIds).toEqual({ after = 1 })
 		end)
 
-		it("delivers a match published while a newly watched lobby's shard is subscribing", function()
+		it("keeps the subscription when matches are needed again within a few seconds", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local a, b = lobbyOnShard(1, "a"), lobbyOnShard(2, "b")
-			local received, receiver = newReceiver(cloud, warnings, { a })
-			local leader = newLeader(cloud, warnings)
-			leader.publishTick(1, {})
+			local received, receiver = newReceiver(cloud, warnings, "a")
 
-			-- The first subscribe fails, so the match is published before the retry succeeds.
-			cloud.failNext("SubscribeAsync")
-			watch(receiver, { a, b })
-			leader.publishTick(2, { { matchId = "m", lobbyId = b } })
-			leader.publishTick(3, {})
-			leader.publishTick(4, {})
-			fakes.advance(5)
-
-			expect(received.matchIds).toEqual({ m = 1 })
-		end)
-
-		it("keeps a shard's subscription when its lobby is watched again within a few seconds", function()
-			local cloud, warnings = fakes.newCloud(), {}
-			local received, receiver = newReceiver(cloud, warnings, { "a" })
-
-			watch(receiver, {})
+			receiver:setNeeded(false)
 			fakes.advance(2)
 			-- Resubscribing would fail, so a match only arrives on the subscription that was kept.
 			cloud.failNext("SubscribeAsync", 1000)
-			watch(receiver, { "a" })
+			receiver:setNeeded(true)
 			newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "a" } })
 			fakes.advance(5)
 
@@ -356,14 +330,14 @@ describe("Notifications", function()
 			receiver:close()
 		end)
 
-		it("unsubscribes from a shard once none of its lobbies are watched", function()
+		it("unsubscribes once matches aren't needed", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received, receiver = newReceiver(cloud, warnings, { "a" })
+			local received, receiver = newReceiver(cloud, warnings, "a")
 
-			watch(receiver, {})
+			receiver:setNeeded(false)
 			fakes.advance(6)
 			cloud.failNext("SubscribeAsync", 1000)
-			watch(receiver, { "a" })
+			receiver:setNeeded(true)
 			newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "a" } })
 			fakes.advance(5)
 
@@ -375,7 +349,7 @@ describe("Notifications", function()
 	describe("read failures and bad messages", function()
 		it("retries reading a tick's matches after the read fails", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received = newReceiver(cloud, warnings, { "a" })
+			local received = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
 
 			cloud.failNext("GetAsync", 2)
@@ -391,7 +365,7 @@ describe("Notifications", function()
 
 		it("recovers a dropped match even when the first archive read fails", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received = newReceiver(cloud, warnings, { "a" })
+			local received = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
 
 			cloud.dropNext("mm_notifs_")
@@ -410,7 +384,7 @@ describe("Notifications", function()
 
 		it("drops a match message with a malformed bloom filter and keeps receiving", function()
 			local cloud, warnings = fakes.newCloud(), {}
-			local received = newReceiver(cloud, warnings, { "a" })
+			local received = newReceiver(cloud, warnings, "a")
 			local topic = NotificationUtils.getTopic("pool", NotificationUtils.getShard("a"))
 
 			local malformed = { t = "Match", k = { e = 1, g = 1, n = 1 }, f = 1, l = 1, i = 1, b = "" }
