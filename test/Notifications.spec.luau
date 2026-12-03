@@ -162,7 +162,9 @@ describe("Notifications", function()
 		newLeader(cloud, warnings).publishTick(1, matches)
 		fakes.advance(5)
 
-		expect(received.matchIds.mine).toBe(1)
+		-- An earlier message's bloom can falsely name the same partition, and the lobby ignores a match it already
+		-- applied, so the match can arrive more than once.
+		expect(received.matchIds.mine).toBeGreaterThanOrEqual(1)
 		expect(warnings).toEqual({})
 	end)
 
