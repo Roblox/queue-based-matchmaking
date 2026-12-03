@@ -42,9 +42,13 @@ local jest = JestGlobals.jest
 
 local ERA = 1
 
-local function newLogger(warnings)
+local function newLogger(warnings, infos: { string }?)
 	return {
-		Info = function() end,
+		Info = function(_, message)
+			if infos then
+				table.insert(infos, message)
+			end
+		end,
 		Warn = function(_, message)
 			table.insert(warnings, message)
 		end,
@@ -96,9 +100,9 @@ local function newLeader(cloud, warnings)
 end
 
 -- A lobby server's side for lobbyId. Counts how many times each match id arrives.
-local function newReceiver(cloud, warnings, lobbyId: string)
+local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 	local received = { matchIds = {} :: { [string]: number } }
-	local logger = newLogger(warnings)
+	local logger = newLogger(warnings, infos)
 	local receiver = NotificationReceiver.new(
 		"pool",
 		lobbyId,
@@ -458,6 +462,26 @@ describe("Notifications", function()
 
 			expect(received.matchIds).toEqual({ second = 1, third = 1 })
 			expect(warnings).toEqual({})
+		end)
+
+		it("logs each match notification it recovers from the archive", function()
+			local cloud, warnings, infos = fakes.newCloud(), {}, {}
+			newReceiver(cloud, warnings, "a", infos)
+			local leader = newLeader(cloud, warnings)
+			leader.publishTick(1, {})
+
+			cloud.dropNext("mm_notifs_")
+			leader.publishTick(2, { { matchId = "second", lobbyId = "a" } })
+			leader.publishTick(3, { { matchId = "third", lobbyId = "a" } })
+			fakes.advance(5)
+
+			local recoveries = {}
+			for _, message in infos do
+				if string.find(message, "^recovered") then
+					table.insert(recoveries, message)
+				end
+			end
+			expect(recoveries).toEqual({ "recovered match notification 1_2_1 from the archive" })
 		end)
 
 		it("retries a failed archive read on the next heartbeat after newer matches arrive", function()

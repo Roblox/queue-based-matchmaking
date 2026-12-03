@@ -261,10 +261,13 @@ local function dispatchMatches(self: NotificationReceiver, notification: Types.M
 	end
 end
 
-local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification)
-	if markSeen(self, notification) then
-		dispatchMatches(self, notification)
+-- Returns whether the notification was new to this server.
+local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification): boolean
+	if not markSeen(self, notification) then
+		return false
 	end
+	dispatchMatches(self, notification)
+	return true
 end
 
 local function isUnchecked(self: NotificationReceiver, key: MessageKey): boolean
@@ -299,7 +302,9 @@ local function checkGenAsync(self: NotificationReceiver, key: MessageKey): (Mess
 				isComplete = false
 				self.logger:Warn(`failed to read match notification {formatMessageKey(messageKey)}: {notification}`)
 			elseif notification then
-				processMatch(self, notification)
+				if processMatch(self, notification) then
+					self.logger:Info(`recovered match notification {formatMessageKey(messageKey)} from the archive`)
+				end
 				previousKey = notification.p
 			else
 				isExpired = true
