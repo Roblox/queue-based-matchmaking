@@ -15,3 +15,7 @@ globalTypes.d.luau
 # Built from test.project.json. Do not commit.
 tests.rbxl
 tests.rbxl.lock
+
+# Built by rocale-cli and `lute run analyze`. Do not commit.
+output.rbxl
+check.rbxm
