@@ -15,6 +15,7 @@ local apiKey = requireEnv("ROBLOX_API_KEY")
 local universeId = requireEnv("ROBLOX_UNIVERSE_ID")
 local placeId = requireEnv("ROBLOX_PLACE_ID")
 
+run({ "wally", "install" })
 run({ "rojo", "build", "test.project.json", "-o", "tests.rbxl" })
 
 -- CI runs share one test place, so run against the version this run publishes,

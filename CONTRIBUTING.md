@@ -23,7 +23,7 @@ scripts/    # run-tests.luau, the entry point CI runs to execute the specs
 
 `default.project.json` describes the published package layout. `test.project.json` is the development place used for type checking and tests; it mounts `src`, `test`, and `DevPackages`.
 
-Please only make modifications in `src/` and `test/`. If you want to add or modify any of the repo tooling (e.g. `rokit.toml`, `wally.toml`, or the CI workflow), please open an issue and reach out to the maintainers for assistance.
+Please only make modifications in `src/` and `test/`. If you want to add or modify any of the repo tooling (e.g. `rokit.toml`, `wally.toml`, or the CI workflows), please open an issue and reach out to the maintainers for assistance.
 
 ## Code Guidelines
 
@@ -85,7 +85,7 @@ When submitting a pull request:
 1. Create a feature branch from `main`.
 2. Ensure lint, format, and type checks pass before opening a PR.
 3. Write a clear PR title that describes the change from a user's perspective.
-4. All pull requests must pass the `CI` workflow before merging. CI runs on fork PRs only after a maintainer approves them, so expect a short wait.
+4. All pull requests must pass the `Analyze` and `Test` workflows before merging. `Test` runs on fork PRs only after a maintainer approves it, so expect a short wait.
 
 ## Licensing
 

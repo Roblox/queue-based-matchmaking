@@ -1,10 +1,11 @@
-name: CI
+name: Test
 
 # `pull_request_target` runs this file from `main` with repo secrets, even for
 # fork PRs, and checks out the PR head. Fork PRs use the `integration`
 # environment, so a maintainer must approve them after reading the diff,
 # including tool and project files, before fork code can reach the Open Cloud key.
 # Branches in this repo and pushes to `main` use `trunk` and run immediately.
+# Static analysis runs separately in analyze.yml, without secrets.
 
 on:
   pull_request_target:
@@ -15,16 +16,16 @@ on:
       - main
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  ci:
-    name: CI
-    timeout-minutes: 20
+  test:
+    name: Jest
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     environment: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'trunk' || 'integration' }}
     steps:
@@ -48,10 +49,6 @@ jobs:
         run: |
           rokit authenticate github --token "$GITHUB_TOKEN"
           rokit install --no-trust-check
-
-      - name: Analyze
-        shell: bash
-        run: lute run analyze
 
       - name: Test
         shell: bash

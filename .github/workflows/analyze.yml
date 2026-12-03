@@ -1,0 +1,50 @@
+name: Analyze
+
+# Uses `pull_request` (not `pull_request_target`) so the workflow runs with
+# the *fork's* GITHUB_TOKEN, has no repo secrets in scope, and doesn't need
+# reviewer approval.
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: analyze-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Static analysis
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rokit
+        shell: bash
+        run: |
+          curl -sSf https://raw.githubusercontent.com/rojo-rbx/rokit/main/scripts/install.sh | bash
+          echo "$HOME/.rokit/bin" >> "$GITHUB_PATH"
+
+      - name: Install tools
+        shell: bash
+        env:
+          # Unauthenticated GitHub API calls are capped at 60 per hour per IP.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          rokit authenticate github --token "$GITHUB_TOKEN"
+          rokit install --no-trust-check
+
+      - name: Analyze
+        shell: bash
+        run: lute run analyze
