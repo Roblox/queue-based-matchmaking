@@ -55,9 +55,7 @@ Additionally:
 2. Tests live in `test/` and run in CI via [rocale-cli](https://github.com/Roblox/rocale-cli). See the [rocale-cli repository](https://github.com/Roblox/rocale-cli) for instructions on setting up local test execution.
 3. Small, incremental contributions are preferred over sweeping changes.
 
-To run tests in Studio without an API key, follow [Testing](README.md#testing) in the README.
-
-Running tests through Open Cloud, as CI does (see [Setting up a Fork](#setting-up-a-fork) for the API key and IDs):
+Running tests locally (see [Setting up a Fork](#setting-up-a-fork) for the API key and IDs):
 
 ```bash
 wally install
