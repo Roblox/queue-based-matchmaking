@@ -1,171 +1,96 @@
 # Writing a match function
 
-Guidelines and patterns for writing `matchFunction` in QueueBasedMatchmaking. For signatures, limits, and types, read the [API reference](api.md).
+Every tick, the pool's leader passes all waiting tickets to your `matchFunction` and creates matches from the proposals it returns. For the function signature, ticket fields, and limits, read the [API reference](api.md).
 
-- [Tick budget and constraints](#tick-budget-and-constraints)
-- [Indexing tickets from `live`](#indexing-tickets-from-live)
-- [Common patterns](#common-patterns)
-- [Backfill running matches](#backfill-running-matches)
-- [Local testing](#local-testing)
+Writing a good `matchFunction` has three parts:
 
-## Tick budget and constraints
+- **Performance.** Keep each run of `matchFunction` as fast as possible.
+- **Matching logic.** Implement your game's rules for grouping waiting tickets into match proposals.
+- **Testing and rollout.** Verify your function locally and ship changes safely while older servers are still live.
 
-The leader runs `matchFunction` each tick and renews its 30-second lease after the tick finishes. That 30-second window also covers sleeping for `tickIntervalSeconds`, draining ingest queues, writing match partitions, archiving notifications, and MemoryStore retries. Do not let `matchFunction` get close to 30 seconds. Aim for a few milliseconds so the leader does not lose its lease, drop that tick's matches, and trigger a new election.
+## Performance
 
-Key constraints and guidelines for `matchFunction`:
+The library uses a single-leader model where one server runs `matchFunction` for the entire pool. See [Architecture](architecture.md) for details.
 
-- Avoid yielding or network calls. Putting needed values in `ticket.data` keeps ticks fast and avoids delaying other waiting tickets.
-- Do not write to tickets. Ticket tables are frozen, so a write throws and drops every match in that tick.
-- Return the exact ticket tables from `live`. The leader drops proposals with copies, duplicates, or expired tickets.
-- Handle malformed tickets without throwing. An uncaught error produces no matches until that ticket expires.
+The leader holds a 30-second lease and renews it on each tick. If a tick takes longer than 30 seconds, the leader loses its lease, drops that tick's matches, and triggers a new election. Every election delays matching, and if elections happen often enough, tickets may never match. Your real budget for `matchFunction` is much smaller than 30 seconds. The same lease covers sleeping for `tickIntervalSeconds`, getting new tickets, broadcasting matches, and retrying failed MemoryStore calls. Aim for `matchFunction` to run in milliseconds.
 
-## Indexing tickets from `live`
+Even when a tick stays under the lease, slow matching hurts your experience in two ways. First, the leader is a live game server, so a heavy `matchFunction` takes CPU away from players on that server. Second, slower ticks delay match creation and increase player wait times.
 
-`live` is an unordered array of every waiting ticket. For larger pools, you can persist a sorted index on the leader, check whether each ticket is already stored, prune tickets that left `live`, and match directly from the sorted list:
+Below are some strategies to keep `matchFunction` fast.
+
+### Avoid heavy operations
+
+Keep `matchFunction` lightweight and synchronous. Avoid yielding or making network calls, such as `DataStoreService` or `HttpService` requests, inside `matchFunction`. Put every value the matcher needs into `ticket.data` when you call `addToPoolAsync`, so no additional computation runs at match time.
+
+### Index tickets across ticks
+
+`live` is an unordered array of every waiting ticket. Many matchmaking scenarios, such as skill-based matchmaking, rely on sorted tickets. Sorting all of `live` from scratch on every tick repeats work for tickets that have already been waiting.
+
+Because the same server stays leader across ticks, keep an index outside `matchFunction` and update it incrementally from `live`. Each tick, `live` contains only tickets still waiting. Insert only tickets not yet in your index, drop any indexed ticket missing from `live`, and match directly from the sorted array:
 
 ```lua
 -- Persisted on the leader across ticks.
-local indexed: { [string]: any } = {}
+local indexed: { [string]: boolean } = {}
 local sorted: { any } = {}
 
-local function matchFunction(live)
-	local seen, changed = {}, false
+local function matchFunction(live: { any })
+	local seen: { [string]: boolean } = {}
 	for _, ticket in live do
 		seen[ticket.id] = true
 		if not indexed[ticket.id] then
-			indexed[ticket.id] = ticket
-			table.insert(sorted, ticket)
-			changed = true
+			indexed[ticket.id] = true
+			insertByRating(sorted, ticket) -- Insert in sorted order by ticket.data.rating.
 		end
 	end
 
-	for i = #sorted, 1, -1 do
-		if not seen[sorted[i].id] then
-			indexed[sorted[i].id] = nil
-			table.remove(sorted, i)
-		end
-	end
-	if changed then
-		table.sort(sorted, function(a, b)
-			return (a.data.skill or 0) < (b.data.skill or 0)
-		end)
-	end
-
-	local proposals, i = {}, 1
-	while i < #sorted do
-		local a, b = sorted[i], sorted[i + 1]
-		if (b.data.skill or 0) - (a.data.skill or 0) <= 100 then
-			table.insert(proposals, { tickets = { a, b }, matchData = {} })
-			i += 2
+	-- Any ticket missing from live has matched, expired, or been removed.
+	local nextSorted = {}
+	for _, ticket in sorted do
+		if seen[ticket.id] then
+			table.insert(nextSorted, ticket)
 		else
-			i += 1
+			indexed[ticket.id] = nil
 		end
 	end
-	return proposals
+	sorted = nextSorted
+
+	-- Match directly from sorted.
+	return buildProposals(sorted)
 end
 ```
 
-Only the current leader holds `indexed` and `sorted`. Syncing against `live` on each tick removes matched, expired, and canceled tickets and rebuilds the index after a leader handover.
+For pools grouped by discrete attributes like mode or region, partitioning tickets into buckets by key keeps inserts and lookups constant time.
 
-## Common patterns
+## Matching logic
 
-Depending on your game, match functions often combine patterns like these:
+Your `matchFunction` receives every waiting ticket in `live` and returns an array of `MatchProposal` tables. See [`MatchFunction`](api.md#matchfunction) for proposal validation rules.
 
-- **Widening over wait time.** A capped linear widen works well for continuous limits such as skill gap. A step schedule fits discrete rules such as region tiers or minimum player counts.
-- **Choosing whose wait controls a rule.** Anchor wait fits general skill ranges. `math.min(waitA, waitB)` protects both sides for rules like cross-region play. `math.max(waitA, waitB)` fits soft cooldowns like repeat-opponent avoidance.
-- **Anchoring on the oldest ticket or scarce side.** Sorting by `ticket.data.queuedAtMs or ticket.createdAtMs` with `ticket.id` as a tie-breaker prioritizes long waits. In asymmetric modes such as 1v4 or [backfill](#backfill-running-matches), starting from the scarce side avoids wasted scans.
-- **Multi-mode queuing in one pool.** Storing a `modes` list in `ticket.data` inside one pool avoids the race where two pools match the same party in one tick.
-- **Role checks while filling.** With multi-select roles, checking feasibility after each addition keeps partial groups seatable.
-- **Party-preserving team splits.** For small matches such as 3v3 or 5v5, scoring every party-preserving split on skill gap, role fit, and premade balance lets you pick the lowest cost. For mixed-skill parties, weighting toward the highest-rated member reduces skill skew.
-- **Flexible match sizes.** Low-supply queues can lower required player counts on a step schedule, start partial matches after a timeout, or fill empty slots with bots via `botCount` in `matchData`.
-- **Match decisions in `matchData`.** Writing teams, roles, map, mode, bot count, or host server ID into `matchData` lets the destination server read them with [`getMatchAsync`](api.md#queuebasedmatchmakinggetmatchasyncmatchid) instead of trusting client teleport data.
+Most match functions combine a few core patterns:
+
+- **Prioritize longest-waiting or scarce tickets.** Start building each match from the oldest ticket so players who have waited longest do not starve while newer tickets keep matching. In asymmetric modes, such as 1v4 or role-based queues, pick the scarcer role first and fill the rest of the match around it.
+- **Keep parties together.** Store party size or `userIds` in `ticket.data`. Sum player counts across tickets rather than counting tickets, keep each ticket on a single team, and write the team assignments into `matchData`.
+- **Allow flexible match sizes.** Prefer a full match while tickets are fresh, then accept a smaller match or fill remaining slots with bots once the oldest ticket passes a wait threshold.
+- **Share a pool across compatible modes.** If players can queue for multiple maps or modes at once, keep them in one pool with a `modes` list in `ticket.data` so each player can match into whichever mode fills first.
+- **Widen constraints as players wait.** Use `ticket.createdAtMs` to compute wait time, then relax thresholds like skill gap over time:
 
 ```lua
-local function widen(start: number, perSecond: number, cap: number, waitSeconds: number): number
-	return math.min(start + perSecond * waitSeconds, cap)
-end
-
--- steps sorted ascending, for example { { after = 0, value = 0 }, { after = 30, value = 1 } }
-local function step(steps: { { after = number, value = number } }, waitSeconds: number): number
-	local value = steps[1].value
-	for _, entry in steps do
-		if waitSeconds >= entry.after then
-			value = entry.value
-		end
-	end
-	return value
+local function maxSkillGap(ticket: any, nowMs: number): number
+	local waitedSeconds = math.max(0, (nowMs - ticket.createdAtMs) / 1000)
+	local steps = math.floor(waitedSeconds / 15)
+	return math.min(100 + steps * 50, 500)
 end
 ```
 
-On the destination match server, read `matchData` by `matchId`:
+## Testing and rollout
+
+Matchmaking requirements for a pool change over time, so you will need to update `matchFunction`. To avoid breaking a live experience, test changes locally before publishing and roll them out behind a flag.
+
+### Local testing
+
+Unit test `matchFunction` with mock tickets to verify that tickets group as expected. Copy the `Ticket` shape from `src/Types.luau`, freeze each mock ticket so accidental writes throw as they do in production, and assert on the returned proposals:
 
 ```lua
-local ok, match = pcall(QueueBasedMatchmaking.getMatchAsync, matchId)
-if ok then
-	loadMap(match.matchData.map)
-end
-```
-
-## Backfill running matches
-
-A running match server can add a seat ticket for open slots when a player leaves or never arrives. Two common setups:
-
-- **One shared pool.** Seat tickets and player tickets share a pool, and `matchFunction` fills open seats before forming new matches. This avoids double-matching and uses less quota.
-- **A separate `"backfill"` pool.** Useful when backfill needs its own options. Lobbies queue solo players in both pools, cancel the other ticket on match, and teleport only if `removeFromPoolAsync` returns `true`.
-
-Because a cancellation can race with a tick, these safeguards help:
-
-- Include a `closesAtMs` deadline in `ticket.data` and skip expired seats in `matchFunction`.
-- Call `removeFromPoolAsync` when backfill closes and in `game:BindToClose`.
-- Allow partial fills and add a new seat ticket for remaining slots.
-- Let players opt out with a `joinInProgress` flag in `ticket.data`.
-
-```lua
--- Seat ticket:   { seats = 2, serverId = game.PrivateServerId, closesAtMs = cutoffMs }
--- Player ticket: { userIds = { 101 }, joinInProgress = true }
-local function matchSeatsFirst(live, nowMs: number)
-	local seats, players = {}, {}
-	for _, ticket in live do
-		if ticket.data.seats and nowMs < (ticket.data.closesAtMs or 0) then
-			table.insert(seats, ticket)
-		elseif ticket.data.joinInProgress then
-			table.insert(players, ticket)
-		end
-	end
-
-	local proposals, used = {}, {}
-	for _, seat in seats do
-		local group, filled = { seat }, 0
-		for _, ticket in players do
-			local size = #ticket.data.userIds
-			if not used[ticket.id] and filled + size <= seat.data.seats then
-				table.insert(group, ticket)
-				used[ticket.id] = true
-				filled += size
-				if filled == seat.data.seats then
-					break
-				end
-			end
-		end
-		if filled > 0 then
-			table.insert(proposals, {
-				tickets = group,
-				matchData = { backfill = true, reservedServerId = seat.data.serverId },
-			})
-		end
-	end
-	return proposals, used
-end
-```
-
-When `onMatchFound` runs with `match.matchData.backfill == true`, teleport the player with `teleportOptions.ReservedServerId = match.matchData.reservedServerId`. On the match server, clear the old seat ticket and add a new one if slots remain.
-
-## Local testing
-
-You can test `matchFunction` locally in Studio or Jest with frozen synthetic tickets to verify changes before rollout. Useful cases include empty pools, single tickets, malformed data, mixed ticket versions during a schema change, expired tickets, and large pools. In live servers, logs warn on `dropping match` and `matchFunction errored`.
-
-```lua
--- Copied from src/Types.luau in QueueBasedMatchmaking.
+-- Copied from src/Types.luau.
 type Ticket = {
 	id: string,
 	createdAtMs: number,
@@ -173,29 +98,59 @@ type Ticket = {
 	data: { [string]: any },
 }
 
-local function deepFreeze(t: any): any
-	if type(t) == "table" and not table.isfrozen(t) then
-		for _, v in t do
-			deepFreeze(v)
-		end
-		table.freeze(t)
+local function makeTicket(id: string, data: { [string]: any }, waitedSeconds: number?): Ticket
+	local nowMs = DateTime.now().UnixTimestampMillis
+	return table.freeze({
+		id = id,
+		createdAtMs = nowMs - (waitedSeconds or 0) * 1000,
+		durationSeconds = 300,
+		data = table.freeze(table.clone(data)),
+	})
+end
+
+local a = makeTicket("a", { rating = 1000 })
+local b = makeTicket("b", { rating = 1050 })
+local c = makeTicket("c", { rating = 1500 })
+
+local proposals = matchFunction({ c, a, b })
+assert(#proposals == 1, "expected one match")
+assert(proposals[1].tickets[1] == a and proposals[1].tickets[2] == b, "expected a and b to match")
+```
+
+### Rollout flagging
+
+Use a [ConfigService](https://create.roblox.com/docs/reference/engine/classes/ConfigService) flag to switch between your old and new match functions at runtime. If a rollout causes problems, flip the flag back in Creator Hub to roll back without restarting servers.
+
+Fetch and refresh the config snapshot outside `matchFunction` so each tick only reads a local boolean:
+
+```lua
+local ConfigService = game:GetService("ConfigService")
+
+local useNewMatchFunction = false
+
+local ok, config = pcall(ConfigService.GetConfigAsync, ConfigService)
+if ok then
+	useNewMatchFunction = config:GetValue("UseNewMatchFunction") == true
+	config.UpdateAvailable:Connect(function()
+		config:Refresh()
+		useNewMatchFunction = config:GetValue("UseNewMatchFunction") == true
+	end)
+end
+
+local function matchV1(live)
+	-- Existing matching logic.
+	return {}
+end
+
+local function newMatchFunction(live)
+	-- New matching logic behind the flag.
+	return {}
+end
+
+local function matchFunction(live)
+	if useNewMatchFunction then
+		return newMatchFunction(live)
 	end
-	return t
+	return matchV1(live)
 end
-
-local function makeTicket(id: string, createdAtMs: number, data: { [string]: any }): Ticket
-	local ticket: Ticket = { id = id, createdAtMs = createdAtMs, durationSeconds = 300, data = data }
-	return deepFreeze(ticket)
-end
-
-local nowMs = DateTime.now().UnixTimestampMillis
-local live: { Ticket } = {
-	makeTicket("old", nowMs - 20_000, { skill = 1200 }),
-	makeTicket("new", nowMs - 5_000, { skill = 1240, region = "US" }),
-	makeTicket("bad", nowMs - 1_000, {}),
-}
-
-local startedAt = os.clock()
-assert(#matchFunction(live) == 1)
-assert(os.clock() - startedAt < 0.05)
 ```
