@@ -1,8 +1,8 @@
 # Writing a match function
 
-Every tick, the pool's leader passes all waiting tickets to your `matchFunction` and creates matches from the proposals it returns. For the function signature, ticket fields, and limits, read the [API reference](api.md).
+Every tick, the pool's leader passes all waiting tickets to your `matchFunction` and creates matches from the proposals it returns. For the function signature, ticket fields, proposal validation, and limits, read the [API reference](api.md).
 
-Writing a good `matchFunction` has three parts:
+You should keep the following in mind when writing your `matchFunction`
 
 - **Performance.** Keep each run of `matchFunction` as fast as possible.
 - **Matching logic.** Implement your game's rules for grouping waiting tickets into match proposals.
@@ -63,23 +63,13 @@ For pools grouped by discrete attributes like mode or region, partitioning ticke
 
 ## Matching logic
 
-Your `matchFunction` receives every waiting ticket in `live` and returns an array of `MatchProposal` tables. See [`MatchFunction`](api.md#matchfunction) for proposal validation rules.
-
 Most match functions combine a few core patterns:
 
 - **Prioritize longest-waiting or scarce tickets.** Start building each match from the oldest ticket so players who have waited longest do not starve while newer tickets keep matching. In asymmetric modes, such as 1v4 or role-based queues, pick the scarcer role first and fill the rest of the match around it.
 - **Keep parties together.** Store party size or `userIds` in `ticket.data`. Sum player counts across tickets rather than counting tickets, keep each ticket on a single team, and write the team assignments into `matchData`.
 - **Allow flexible match sizes.** Prefer a full match while tickets are fresh, then accept a smaller match or fill remaining slots with bots once the oldest ticket passes a wait threshold.
 - **Share a pool across compatible modes.** If players can queue for multiple maps or modes at once, keep them in one pool with a `modes` list in `ticket.data` so each player can match into whichever mode fills first.
-- **Widen constraints as players wait.** Use `ticket.createdAtMs` to compute wait time, then relax thresholds like skill gap over time:
-
-```lua
-local function maxSkillGap(ticket: any, nowMs: number): number
-	local waitedSeconds = math.max(0, (nowMs - ticket.createdAtMs) / 1000)
-	local steps = math.floor(waitedSeconds / 15)
-	return math.min(100 + steps * 50, 500)
-end
-```
+- **Widen constraints as players wait.** Use `ticket.createdAtMs` to compute wait time, then relax thresholds like skill gap over time.
 
 ## Testing and rollout
 

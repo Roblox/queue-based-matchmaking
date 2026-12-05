@@ -1,6 +1,6 @@
 # QueueBasedMatchmaking
 
-Cross-server matchmaking for Roblox. Servers add tickets to a shared pool. Your match function groups the tickets, and your callback runs once for each of your tickets in a match.
+Cross-server matchmaking running fully on Roblox. Your servers submit tickets to a shared pool, and you decide how to match them and what to do when a match is found.
 
 ## Installation
 
@@ -30,10 +30,8 @@ local QueueBasedMatchmaking = require(ServerStorage.QueueBasedMatchmaking)
 
 ## Documentation
 
-- [Quickstart](docs/quickstart.md) builds a 4-player skill-based matchmaking flow across a lobby and arena place.
-- [API reference](docs/api.md) documents every function, method, and type.
-- [Writing a match function](docs/writing-a-match-function.md) covers tick constraints, indexing `live`, common patterns, backfill, and local testing.
-- [Best practices](docs/best-practices.md) covers scale and quotas, custom metrics, live updates, and player tracking.
+- [Writing a match function](docs/writing-a-match-function.md) covers performance, matching logic, and testing and rollout.
+- [API reference](docs/api.md) documents every function, method, option, and type.
 
 ## Contributing
 
