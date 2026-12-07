@@ -189,7 +189,7 @@ function fakes.newCloud()
 			maybeFail("AddAsync")
 			table.insert(items, newEntry(value, expirationSeconds))
 		end
-		function queue:ReadAsync(count: number): ({ any }, string?)
+		function queue:ReadAsync(count: number): ({ any }?, string?)
 			maybeFail("ReadAsync")
 			local values = {}
 			while #values < count and #items > 0 do
@@ -199,7 +199,8 @@ function fakes.newCloud()
 				end
 			end
 			if #values == 0 then
-				return {}, nil
+				-- Like the real service, an empty queue returns nil rather than an empty table.
+				return nil, nil
 			end
 			readCount += 1
 			return values, tostring(readCount)

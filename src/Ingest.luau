@@ -149,6 +149,8 @@ local function readShardAsync(self: Ingest, era: number, shard: number): { Types
 	local ok, err: any = pcall(function()
 		for _ = 1, MAX_READS do
 			local read, readId = queue:ReadAsync(MAX_ITEMS_PER_READ, false, 0)
+			-- An empty queue returns nil, not an empty table.
+			read = read or {}
 			table.move(read, 1, #read, #events + 1, events)
 			if readId and #read > 0 then
 				queue:RemoveAsync(readId)
