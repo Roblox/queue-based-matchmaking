@@ -301,9 +301,6 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 end
 
 local function proposeMatches(self: Leader, gen: number, live: { Types.Ticket }): { Types.Match }
-	if #live == 0 then
-		return {}
-	end
 	local ok, proposals = pcall(self.options.matchFunction, live)
 	if not ok then
 		self.logger:Warn(`matchFunction errored: {proposals}`)
@@ -320,7 +317,16 @@ local function tryTickAsync(self: Leader, era: number, gen: number): boolean
 	for _, poolTicket in self.pool:getTickets() do
 		table.insert(live, poolTicket.ticket)
 	end
-	local matches = proposeMatches(self, gen, live)
+	local matches: { Types.Match } = {}
+	if #live > 0 then
+		if not tryRenewAsync(self, era, gen) then
+			return false
+		end
+		matches = proposeMatches(self, gen, live)
+		if not tryRenewAsync(self, era, gen) then
+			return false
+		end
+	end
 	self.logger:Info(`tick {gen}: {#live} live, {#matches} matches`)
 	return tryCommitAsync(self, era, gen, matches, joins, nowMs)
 end

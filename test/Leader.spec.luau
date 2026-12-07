@@ -22,6 +22,7 @@
 -- The leader's checks on match proposals, which keep a bad match function from matching a ticket twice.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Constants = require(ReplicatedStorage.QueueBasedMatchmaking.Constants)
 local JestGlobals = require(ReplicatedStorage.DevPackages.JestGlobals)
 local fakes = require(script.Parent.fakes)
 
@@ -110,6 +111,52 @@ describe("Leader proposal checks", function()
 		expect(countWarnings(server, "already in an earlier proposal")).toBe(1)
 		-- The third ticket wasn't matched, so it's still waiting.
 		expect(server.failed).toEqual({})
+	end)
+
+	it("renews the lease right before and right after the match function", function()
+		local cloud = fakes.newCloud()
+		-- Records every write to a hash map, in order, along with the match function's start and end.
+		local events: { string } = {}
+		local instrumented: { [any]: boolean } = {}
+		local getHashMap = cloud.MemoryStoreService.GetHashMap
+		cloud.MemoryStoreService.GetHashMap = function(service, name: string)
+			local map = getHashMap(service, name)
+			if not instrumented[map] then
+				instrumented[map] = true
+				for _, method in { "SetAsync", "UpdateAsync" } do
+					local original = map[method]
+					map[method] = function(...)
+						table.insert(events, `{method} {name}`)
+						return original(...)
+					end
+				end
+			end
+			return map
+		end
+		local server = fakes.newServer(cloud, "a")
+		local election = cloud.MemoryStoreService:GetHashMap("mm_leader_pool_Default")
+		-- How much lease was left when each call started.
+		local leaseLeftMs = {}
+		server.register(function()
+			table.insert(events, "match function start")
+			table.insert(leaseLeftMs, election:GetAsync("state").d - os.clock() * 1000)
+			task.wait(5)
+			table.insert(events, "match function end")
+			return {}
+		end)
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+		fakes.advance(1)
+		fakes.advance(30)
+
+		expect(#leaseLeftMs).toBeGreaterThanOrEqual(2)
+		for _, left in leaseLeftMs do
+			expect(left).toBeCloseTo(Constants.LEADER_LEASE_SECONDS * 1000, 3)
+		end
+		for index, event in events do
+			if event == "match function end" then
+				expect(events[index + 1]).toBe("UpdateAsync mm_leader_pool_Default")
+			end
+		end
 	end)
 
 	it("drops a ticket that expired while the match function ran", function()
