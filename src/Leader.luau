@@ -141,8 +141,10 @@ local function validateProposal(
 		or typeof(proposal.matchData) ~= "table"
 	then
 		return nil, "it needs a nonempty tickets array and a matchData table"
-	elseif not pcall(Utils.getJsonBytes, proposal.matchData, self.httpService) then
-		return nil, "its matchData isn't JSON-serializable"
+	end
+	local ok, err = pcall(Utils.getJsonBytes, proposal.matchData, self.httpService)
+	if not ok then
+		return nil, `its matchData isn't JSON-serializable: {err}`
 	end
 	local ticketIds = {}
 	local inProposal = {}
