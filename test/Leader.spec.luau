@@ -38,7 +38,7 @@ local function serverWithTickets(matchFunction, count, overrides)
 	local server = fakes.newServer(fakes.newCloud(), "a")
 	server.register(matchFunction, overrides)
 	for _ = 1, count do
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker)
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
 		fakes.advance(1)
 	end
 	return server

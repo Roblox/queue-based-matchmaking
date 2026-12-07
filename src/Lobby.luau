@@ -331,8 +331,8 @@ local function copyData(self: Lobby, data: any): { [string]: any }
 	return self.httpService:JSONDecode(json)
 end
 
-function Lobby.addToPoolAsync(self: Lobby, data: { [string]: any }?): Types.Ticket
-	return createTicketAsync(self, copyData(self, data or {}))
+function Lobby.addToPoolAsync(self: Lobby, data: { [string]: any }): Types.Ticket
+	return createTicketAsync(self, copyData(self, data))
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)

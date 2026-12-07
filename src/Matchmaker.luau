@@ -202,7 +202,7 @@ local function closeAsync(self: Matchmaker)
 	table.clear(self.closeWaiters)
 end
 
-function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }?): Types.Ticket
+function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }): Types.Ticket
 	if self.closeState ~= "Open" then
 		error(`pool {self.poolName} is unregistered`, 2)
 	end

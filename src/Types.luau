@@ -73,7 +73,7 @@ export type Stats = {
 }
 
 export type Matchmaker = {
-	addToPoolAsync: (self: Matchmaker, data: { [string]: any }?) -> Ticket,
+	addToPoolAsync: (self: Matchmaker, data: { [string]: any }) -> Ticket,
 	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> boolean,
 	getStats: (self: Matchmaker) -> Stats?,
 	unregisterAsync: (self: Matchmaker) -> (),
