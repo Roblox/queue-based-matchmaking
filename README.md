@@ -30,7 +30,9 @@ local QueueBasedMatchmaking = require(ServerStorage.QueueBasedMatchmaking)
 
 ## Documentation
 
+- [Quickstart](docs/quickstart.md) builds a 4-player skill-based matchmaking flow across a lobby and arena place.
 - [Writing a match function](docs/writing-a-match-function.md) covers performance, matching logic, and testing and rollout.
+- [Best practices](docs/best-practices.md) covers operating and scaling matchmaking in a live experience.
 - [API reference](docs/api.md) documents every function, method, option, and type.
 
 ## Contributing
