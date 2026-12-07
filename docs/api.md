@@ -78,7 +78,7 @@ Cancels a waiting ticket added by this server. This server runs `onTicketFailed`
 Does nothing and returns `false` if this server doesn't have a waiting ticket with that ID, for example after the ticket matches, expires, or was added by another server. If sending the removal fails, this method throws and the ticket stays in the pool.
 
 > [!NOTE]
-> In a race condition where a removal happens after the ticket has already matched, this server skips `onMatchFound` for that ticket, and the other servers in the match play without that ticket's players.
+> A removal may be processed after the ticket has already matched. When this happens, this server skips `onMatchFound` for that ticket, and the other servers in the match play without that ticket's players.
 
 <a id="getstats"></a>
 
@@ -112,8 +112,8 @@ After you call `unregisterAsync`:
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `matchFunction` | [`MatchFunction`](#matchfunction) | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
-| `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket added by this server in the match. Both `ticket` and `match` are immutable. |
-| `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs when a ticket added by this server leaves the pool without a match. `ticket` is immutable. |
+| `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket added by this server in the match and is not retried on error. Handle retries and fallback logic inside this function. Both `ticket` and `match` are immutable. |
+| `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket added by this server leaves the pool without a match and is not retried on error. Handle retries and fallback logic inside this function. `ticket` is immutable. |
 | `tickIntervalSeconds` | `number` | `2` | Seconds between ticks. Must be above 0 and at most 10. |
 | `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be above 0 and at most 2147482. |
 | `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | The least severe log to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
@@ -127,7 +127,7 @@ After you call `unregisterAsync`:
 type MatchFunction = (live: { Ticket }) -> { MatchProposal }
 ```
 
-The library calls `matchFunction` every `tickIntervalSeconds` whenever at least one ticket is waiting in the pool. `live` holds every waiting [`Ticket`](#ticket) in no particular order, and each ticket is immutable. Return an array of [`MatchProposal`](#matchproposal) tables.
+The library calls `matchFunction` every `tickIntervalSeconds` whenever at least one ticket is waiting in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no particular order, and each ticket is immutable. Return an array of [`MatchProposal`](#matchproposal) tables.
 
 After `matchFunction` returns on each tick:
 
