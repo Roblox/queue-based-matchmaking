@@ -253,9 +253,9 @@ end
 -- Bound to close so every pool releases leadership before the server shuts down. Tickets are left to the game.
 local function unregisterAllAsync()
 	local tasks = {}
-	for poolName in matchmakerByPoolName do
+	for _, matchmaker in matchmakerByPoolName do
 		table.insert(tasks, function()
-			matchmakerByPoolName[poolName]:unregisterAsync()
+			matchmaker:unregisterAsync()
 		end)
 	end
 	Utils.runAllAsync(tasks)
