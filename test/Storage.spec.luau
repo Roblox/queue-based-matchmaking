@@ -126,7 +126,7 @@ describe("NotificationArchive", function()
 	it("reads a notification back by shard and key", function()
 		local archive = NotificationArchive.new("pool", fakes.newCloud().MemoryStoreService)
 		local key = { e = 1, g = 2, n = 3 }
-		local notification = { t = "Match", k = key, f = 1, l = 1, i = 1, b = "" }
+		local notification = { k = key, f = 1, l = 1, i = 1, b = "" }
 		archive:writeAsync(4, notification :: any)
 
 		expect(archive:readAsync(4, key)).toEqual(notification)

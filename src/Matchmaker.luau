@@ -69,12 +69,20 @@ local function handleMatch(self: Matchmaker, match: Types.Match)
 	self.lobby:applyMatch(match)
 end
 
-local function handleNotification(self: Matchmaker, notification: Types.Notification, isNewest: boolean)
+local function handleMatchNotification(self: Matchmaker, notification: Types.MatchNotification, isNewest: boolean)
 	if isNewest then
-		self.leader:observeNotification(notification)
+		self.leader:observeMatchNotification()
 		self.lobby:observeIngestShardCount(notification.i)
 	end
 	self.lobby:observeEra(notification.k.e)
+end
+
+local function handleHeartbeat(self: Matchmaker, heartbeat: Types.Heartbeat, isNewest: boolean)
+	if isNewest then
+		self.leader:observeHeartbeat(heartbeat)
+		self.lobby:observeIngestShardCount(heartbeat.i)
+	end
+	self.lobby:observeEra(heartbeat.k.e)
 end
 
 local function new(registeredName: string, options: Types.Options, services: Services.ServicesTable): Matchmaker
@@ -143,8 +151,11 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		onMatch = function(match)
 			handleMatch(matchmaker, match)
 		end,
-		onNotification = function(notification, isNewest)
-			handleNotification(matchmaker, notification, isNewest)
+		onMatchNotification = function(notification, isNewest)
+			handleMatchNotification(matchmaker, notification, isNewest)
+		end,
+		onHeartbeat = function(heartbeat, isNewest)
+			handleHeartbeat(matchmaker, heartbeat, isNewest)
 		end,
 	}, results, archive, messagingService, services.EncodingService, newLogger("receiver"))
 

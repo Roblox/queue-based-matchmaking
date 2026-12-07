@@ -96,8 +96,8 @@ export type ShardCursor = {
 	k: MessageKey, -- key: the shard's last message key
 }
 
+-- Published on a match topic.
 export type MatchNotification = {
-	t: "Match", -- type
 	k: MessageKey, -- key
 	-- previousKey: the shard's last key before this gen, so a receiver can find messages it missed.
 	p: MessageKey?,
@@ -108,8 +108,8 @@ export type MatchNotification = {
 	b: string,
 }
 
+-- Published on the heartbeat topic.
 export type Heartbeat = {
-	t: "Heartbeat", -- type
 	k: MessageKey, -- key
 	c: { ShardCursor }, -- cursors
 	-- stats: only heartbeats carry stats, so match messages have more room for the bloom.
@@ -118,8 +118,6 @@ export type Heartbeat = {
 	-- isReleased: the leader stepped down, so another server can take over without waiting out the lease.
 	r: boolean,
 }
-
-export type Notification = MatchNotification | Heartbeat
 
 export type TicketAdd = {
 	t: "TicketAdd", -- type

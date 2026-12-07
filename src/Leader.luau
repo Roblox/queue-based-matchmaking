@@ -470,15 +470,20 @@ function Leader.closeAsync(self: Leader)
 	end
 end
 
-function Leader.observeNotification(self: Leader, notification: Types.Notification)
+function Leader.observeMatchNotification(self: Leader)
 	if self.isLeader then
 		return
 	end
-	if notification.t == "Heartbeat" then
-		self.stats = notification.s
+	self.lastLeaderSeenAtMs = self.dateTime.now().UnixTimestampMillis
+end
+
+function Leader.observeHeartbeat(self: Leader, heartbeat: Types.Heartbeat)
+	if self.isLeader then
+		return
 	end
+	self.stats = heartbeat.s
 	local nowMs = self.dateTime.now().UnixTimestampMillis
-	if notification.t == "Heartbeat" and notification.r then
+	if heartbeat.r then
 		self.lastLeaderSeenAtMs = nowMs - Constants.LEADER_LEASE_SECONDS * 1000
 		wake(self)
 	else

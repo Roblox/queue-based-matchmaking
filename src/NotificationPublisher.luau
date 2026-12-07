@@ -119,7 +119,6 @@ local function buildMessages(
 	local first = 1
 	while first <= #pairs do
 		local notification: Types.MatchNotification = {
-			t = "Match",
 			k = { e = era, g = gen, n = #messages + 1 },
 			p = previousKey,
 			f = pairs[first].partitionNumber,
@@ -215,7 +214,7 @@ function NotificationPublisher.archiveAsync(self: NotificationPublisher, plan: P
 	return allArchived
 end
 
-local function publish(self: NotificationPublisher, topic: string, message: Types.Notification)
+local function publish(self: NotificationPublisher, topic: string, message: Types.MatchNotification | Types.Heartbeat)
 	local service = self.messagingService
 	local ok, err = pcall(service.PublishAsync, service, topic, message)
 	if not ok then
@@ -264,7 +263,6 @@ local function publishHeartbeat(
 	cursors: { Types.ShardCursor }
 )
 	local heartbeat: Types.Heartbeat = {
-		t = "Heartbeat",
 		k = { e = plan.era, g = plan.gen, n = 0 },
 		c = cursors,
 		s = plan.stats,
