@@ -20,7 +20,7 @@ Below are strategies to keep `matchFunction` fast and responsive.
 
 ### Yield during long runs
 
-`matchFunction` runs on a live game server alongside your gameplay scripts. While `matchFunction` runs without yielding, other Luau scripts on that server are blocked. Even a few milliseconds of continuous work can cause frame hitches for players on the leader server.
+`matchFunction` runs on a live game server alongside your gameplay scripts. While `matchFunction` runs without yielding, other Luau scripts on that server are blocked. Even a few milliseconds of continuous work can cause frame hitches for players on the server doing matching.
 
 If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every few milliseconds. Yielding lets the server finish its frame while keeping the full tick well within the 30-second lease.
 
