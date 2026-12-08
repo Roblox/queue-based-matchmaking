@@ -11,7 +11,36 @@ jobs:
     name: OSS Security SAST
     uses: Roblox/security-workflows/.github/workflows/oss-security-sast.yaml@main
     with:
-      skip-ossf: false
+      # shortcut: skip upstream Scorecard (pinned to broken gcr.io v2.3.3), remove local job once Roblox/security-workflows bumps it
+      skip-ossf: true
     secrets:
       GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_KEY }}
       ROBLOX_SEMGREP_GHC_POC_APP_TOKEN: ${{ secrets.ROBLOX_SEMGREP_GHC_POC_APP_TOKEN }}
+
+  ossf-analysis:
+    name: Open SSF Scorecard analysis
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: Roblox-ActionsCache/ossf-scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.1.6
+        with:
+          name: OSSF Results
+          path: results.sarif
+          retention-days: 5
