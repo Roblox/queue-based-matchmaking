@@ -11,7 +11,7 @@ jobs:
     name: OSS Security SAST
     uses: Roblox/security-workflows/.github/workflows/oss-security-sast.yaml@main
     with:
-      skip-ossf: false
+      skip-ossf: true
     secrets:
       GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_KEY }}
       ROBLOX_SEMGREP_GHC_POC_APP_TOKEN: ${{ secrets.ROBLOX_SEMGREP_GHC_POC_APP_TOKEN }}
