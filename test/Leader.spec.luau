@@ -22,6 +22,7 @@
 -- The leader's checks on match proposals, which keep a bad match function from matching a ticket twice.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Constants = require(ReplicatedStorage.QueueBasedMatchmaking.Constants)
 local JestGlobals = require(ReplicatedStorage.DevPackages.JestGlobals)
 local fakes = require(script.Parent.fakes)
 
@@ -37,7 +38,7 @@ local function serverWithTickets(matchFunction, count, overrides)
 	local server = fakes.newServer(fakes.newCloud(), "a")
 	server.register(matchFunction, overrides)
 	for _ = 1, count do
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker)
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
 		fakes.advance(1)
 	end
 	return server
@@ -110,6 +111,77 @@ describe("Leader proposal checks", function()
 		expect(countWarnings(server, "already in an earlier proposal")).toBe(1)
 		-- The third ticket wasn't matched, so it's still waiting.
 		expect(server.failed).toEqual({})
+	end)
+
+	it("renews the lease before each drain and right after the match function", function()
+		local cloud = fakes.newCloud()
+		-- Records every write to a hash map or sorted map and every ingest read, in order, along with the match
+		-- function's start and end.
+		local events: { string } = {}
+		local instrumented: { [any]: boolean } = {}
+		local getQueue = cloud.MemoryStoreService.GetQueue
+		cloud.MemoryStoreService.GetQueue = function(...)
+			local queue = getQueue(...)
+			if not instrumented[queue] then
+				instrumented[queue] = true
+				local readAsync = queue.ReadAsync
+				queue.ReadAsync = function(...)
+					table.insert(events, "ReadAsync")
+					return readAsync(...)
+				end
+			end
+			return queue
+		end
+		for _, getter in { "GetHashMap", "GetSortedMap" } do
+			local getMap = cloud.MemoryStoreService[getter]
+			cloud.MemoryStoreService[getter] = function(service, name: string)
+				local map = getMap(service, name)
+				if not instrumented[map] then
+					instrumented[map] = true
+					for _, method in { "SetAsync", "UpdateAsync" } do
+						local original = map[method]
+						map[method] = function(...)
+							table.insert(events, `{method} {name}`)
+							return original(...)
+						end
+					end
+				end
+				return map
+			end
+		end
+		local server = fakes.newServer(cloud, "a")
+		local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
+		-- How much lease was left when each call started.
+		local leaseLeftMs = {}
+		server.register(function()
+			table.insert(events, "match function start")
+			table.insert(leaseLeftMs, election:GetAsync("state").d - os.clock() * 1000)
+			task.wait(5)
+			table.insert(events, "match function end")
+			return {}
+		end)
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+		fakes.advance(1)
+		fakes.advance(30)
+
+		expect(#leaseLeftMs).toBeGreaterThanOrEqual(2)
+		for _, left in leaseLeftMs do
+			expect(left).toBeGreaterThan((Constants.LEADER_LEASE_SECONDS - 1) * 1000)
+		end
+		local lastRenewIndex = 0
+		local lastReadIndex = 0
+		for index, event in events do
+			if event == "UpdateAsync mm_leader_pool_Default" then
+				lastRenewIndex = index
+			elseif event == "ReadAsync" then
+				lastReadIndex = index
+			elseif event == "match function start" then
+				expect(lastRenewIndex).toBeGreaterThan(0)
+				expect(lastRenewIndex).toBeLessThan(lastReadIndex)
+			elseif event == "match function end" then
+				expect(events[index + 1]).toBe("UpdateAsync mm_leader_pool_Default")
+			end
+		end
 	end)
 
 	it("drops a ticket that expired while the match function ran", function()

@@ -141,8 +141,10 @@ local function validateProposal(
 		or typeof(proposal.matchData) ~= "table"
 	then
 		return nil, "it needs a nonempty tickets array and a matchData table"
-	elseif not pcall(Utils.getJsonBytes, proposal.matchData, self.httpService) then
-		return nil, "its matchData isn't JSON-serializable"
+	end
+	local ok, err = pcall(Utils.getJsonBytes, proposal.matchData, self.httpService)
+	if not ok then
+		return nil, `its matchData isn't JSON-serializable: {err}`
 	end
 	local ticketIds = {}
 	local inProposal = {}
@@ -301,9 +303,6 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 end
 
 local function proposeMatches(self: Leader, gen: number, live: { Types.Ticket }): { Types.Match }
-	if #live == 0 then
-		return {}
-	end
 	local ok, proposals = pcall(self.options.matchFunction, live)
 	if not ok then
 		self.logger:Warn(`matchFunction errored: {proposals}`)
@@ -313,6 +312,9 @@ local function proposeMatches(self: Leader, gen: number, live: { Types.Ticket })
 end
 
 local function tryTickAsync(self: Leader, era: number, gen: number): boolean
+	if not tryRenewAsync(self, era, gen) then
+		return false
+	end
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	self.pool:pruneTombstones(nowMs)
 	local joins = drainChangesAsync(self, era, nowMs)
@@ -320,7 +322,13 @@ local function tryTickAsync(self: Leader, era: number, gen: number): boolean
 	for _, poolTicket in self.pool:getTickets() do
 		table.insert(live, poolTicket.ticket)
 	end
-	local matches = proposeMatches(self, gen, live)
+	local matches: { Types.Match } = {}
+	if #live > 0 then
+		matches = proposeMatches(self, gen, live)
+		if not tryRenewAsync(self, era, gen) then
+			return false
+		end
+	end
 	self.logger:Info(`tick {gen}: {#live} live, {#matches} matches`)
 	return tryCommitAsync(self, era, gen, matches, joins, nowMs)
 end
@@ -464,15 +472,20 @@ function Leader.closeAsync(self: Leader)
 	end
 end
 
-function Leader.observeNotification(self: Leader, notification: Types.Notification)
+function Leader.observeMatchNotification(self: Leader)
 	if self.isLeader then
 		return
 	end
-	if notification.t == "Heartbeat" then
-		self.stats = notification.s
+	self.lastLeaderSeenAtMs = self.dateTime.now().UnixTimestampMillis
+end
+
+function Leader.observeHeartbeat(self: Leader, heartbeat: Types.Heartbeat)
+	if self.isLeader then
+		return
 	end
+	self.stats = heartbeat.s
 	local nowMs = self.dateTime.now().UnixTimestampMillis
-	if notification.t == "Heartbeat" and notification.r then
+	if heartbeat.r then
 		self.lastLeaderSeenAtMs = nowMs - Constants.LEADER_LEASE_SECONDS * 1000
 		wake(self)
 	else

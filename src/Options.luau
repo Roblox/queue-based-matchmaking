@@ -19,14 +19,13 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 -- SOFTWARE.
 
-local Constants = require(script.Parent.Constants)
 local Types = require(script.Parent.Types)
 
 local LOG_LEVELS = { "Info", "Warn", "None" }
 local FUNCTION_OPTIONS = { matchFunction = true, onMatchFound = true, onTicketFailed = true }
 local MAX_BY_NUMBER_OPTION = {
 	-- The leader renews its lease once per tick, so ticks must fit well inside the lease.
-	tickIntervalSeconds = Constants.LEADER_LEASE_SECONDS / 3,
+	tickIntervalSeconds = 10,
 	ticketDurationSeconds = 2147482,
 }
 local DEFAULT_OPTIONS = {

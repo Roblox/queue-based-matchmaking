@@ -49,7 +49,9 @@ NotificationReceiver.__index = NotificationReceiver
 
 export type Listener = {
 	onMatch: (Types.Match) -> (),
-	onNotification: (notification: Types.Notification, isNewest: boolean) -> (),
+	-- isNewest is whether the message is the newest of its kind this server has received.
+	onMatchNotification: (notification: Types.MatchNotification, isNewest: boolean) -> (),
+	onHeartbeat: (heartbeat: Types.Heartbeat, isNewest: boolean) -> (),
 }
 
 type PendingPartition = {
@@ -168,22 +170,27 @@ local function isNewer(key: MessageKey, than: MessageKey?): boolean
 	return than == nil or compareMessageKeys(key, than) > 0
 end
 
--- A heartbeat shares its tick's gen with that tick's match messages, sorts before them, and can arrive after
--- them, so heartbeats are only compared with other heartbeats.
-local function observe(self: NotificationReceiver, notification: Types.Notification)
+local function observeMatchNotification(self: NotificationReceiver, notification: Types.MatchNotification)
 	local isNewest = isNewer(notification.k, self.newestKey)
 	if isNewest then
 		self.newestKey = notification.k
 	end
-	if notification.t == "Heartbeat" then
-		isNewest = isNewer(notification.k, self.newestHeartbeatKey)
-		if isNewest then
-			self.newestHeartbeatKey = notification.k
-			-- Frozen because getStats returns it and the leader reads it.
-			self.stats = Utils.deepFreeze(notification.s)
-		end
+	self.listener.onMatchNotification(notification, isNewest)
+end
+
+-- A heartbeat shares its tick's gen with that tick's match messages, sorts before them, and can arrive after
+-- them, so heartbeats are only compared with other heartbeats.
+local function observeHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbeat)
+	if isNewer(heartbeat.k, self.newestKey) then
+		self.newestKey = heartbeat.k
 	end
-	self.listener.onNotification(notification, isNewest)
+	local isNewest = isNewer(heartbeat.k, self.newestHeartbeatKey)
+	if isNewest then
+		self.newestHeartbeatKey = heartbeat.k
+		-- Frozen because getStats returns it and the leader reads it.
+		self.stats = Utils.deepFreeze(heartbeat.s)
+	end
+	self.listener.onHeartbeat(heartbeat, isNewest)
 end
 
 local function markSeen(self: NotificationReceiver, notification: Types.MatchNotification): boolean
@@ -350,7 +357,7 @@ end
 
 local function onMatchMessage(self: NotificationReceiver, notification: Types.MatchNotification)
 	initCheckedUpTo(self, notification.p or notification.k)
-	observe(self, notification)
+	observeMatchNotification(self, notification)
 	processMatch(self, notification)
 	-- A message is missing right behind this one, so check now instead of waiting for the next heartbeat's cursor.
 	local previousKey = notification.p
@@ -361,7 +368,7 @@ end
 
 -- The cursor is the shard's last key as of the previous tick, so checking back from it finds every missed message.
 local function onHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbeat)
-	observe(self, heartbeat)
+	observeHeartbeat(self, heartbeat)
 	if not isReceivingMatches(self) then
 		return
 	end

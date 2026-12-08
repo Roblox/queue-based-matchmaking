@@ -110,7 +110,8 @@ local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 			onMatch = function(match)
 				received.matchIds[match.matchId] = (received.matchIds[match.matchId] or 0) + 1
 			end,
-			onNotification = function() end,
+			onMatchNotification = function() end,
+			onHeartbeat = function() end,
 		},
 		MatchResults.new("pool", cloud.MemoryStoreService, HttpService, logger),
 		NotificationArchive.new("pool", cloud.MemoryStoreService),
@@ -557,7 +558,6 @@ describe("Notifications", function()
 			local shard = NotificationUtils.getShard("a")
 			local function publishHeartbeat(gen: number, cursorKey: Types.MessageKey?)
 				local heartbeat: Types.Heartbeat = {
-					t = "Heartbeat",
 					k = { e = ERA, g = gen, n = 0 },
 					c = if cursorKey then { { s = shard, k = cursorKey } } else {},
 					s = { lobbyCount = 0, ticketCount = 0 },
@@ -572,7 +572,6 @@ describe("Notifications", function()
 
 			-- Tick 3 had two messages and only the first is still archived, so tick 2's has expired too.
 			local first: Types.MatchNotification = {
-				t = "Match",
 				k = { e = ERA, g = 3, n = 1 },
 				p = { e = ERA, g = 2, n = 1 },
 				f = 1,
@@ -596,7 +595,7 @@ describe("Notifications", function()
 			local received = newReceiver(cloud, warnings, "a")
 			local topic = NotificationUtils.getTopic("pool", NotificationUtils.getShard("a"))
 
-			local malformed = { t = "Match", k = { e = 1, g = 1, n = 1 }, f = 1, l = 1, i = 1, b = "" }
+			local malformed = { k = { e = 1, g = 1, n = 1 }, f = 1, l = 1, i = 1, b = "" }
 			fakes.spawn(cloud.MessagingService.PublishAsync, cloud.MessagingService, topic, malformed)
 			fakes.advance(1)
 			newLeader(cloud, warnings).publishTick(2, { { matchId = "m", lobbyId = "a" } })

@@ -114,6 +114,29 @@ describe("Lobby", function()
 		expect(warnings).toEqual({})
 	end)
 
+	it("rejects ticket data that is not a small JSON table", function()
+		local lobby = newLobby(fakes.newCloud(), {})
+
+		local notTables: { any } = { false, "text", 1 }
+		for _, data in notTables do
+			expect(function()
+				lobby:addToPoolAsync(data)
+			end).toThrow("data must be a table")
+		end
+		expect(function()
+			lobby:addToPoolAsync(nil :: any)
+		end).toThrow("data must be a table")
+		local cyclic: { [string]: any } = {}
+		cyclic.self = cyclic
+		expect(function()
+			lobby:addToPoolAsync(cyclic)
+		end).toThrow("data must be JSON-serializable")
+		expect(function()
+			lobby:addToPoolAsync({ padding = string.rep("x", 32 * 1024) })
+		end).toThrow("data must be at most")
+		expect(lobby:hasTickets()).toBe(false)
+	end)
+
 	it("removes a ticket once", function()
 		local lobby = newLobby(fakes.newCloud(), {})
 		local ticket = lobby:addToPoolAsync({})

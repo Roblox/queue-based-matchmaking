@@ -39,7 +39,7 @@ local SCALE_UP_COOLDOWN_SECONDS = 120
 local MAX_PARTITION_REQUEST_UNITS_PER_MINUTE = 30000
 local REQUEST_UNITS_PER_EVENT = 3
 local MAX_SHARD_EVENTS_PER_SECOND = MAX_PARTITION_REQUEST_UNITS_PER_MINUTE / 60 / REQUEST_UNITS_PER_EVENT
-local SCALE_UP_UTILIZATION = 0.6
+local SCALE_UP_UTILIZATION = 0.8
 local TARGET_UTILIZATION = 0.4
 local SMOOTHING_SECONDS = 20
 
@@ -149,6 +149,8 @@ local function readShardAsync(self: Ingest, era: number, shard: number): { Types
 	local ok, err: any = pcall(function()
 		for _ = 1, MAX_READS do
 			local read, readId = queue:ReadAsync(MAX_ITEMS_PER_READ, false, 0)
+			-- An empty queue returns nil, not an empty table.
+			read = read or {}
 			table.move(read, 1, #read, #events + 1, events)
 			if readId and #read > 0 then
 				queue:RemoveAsync(readId)

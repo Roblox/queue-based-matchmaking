@@ -324,15 +324,15 @@ local function copyData(self: Lobby, data: any): { [string]: any }
 	end
 	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, data)
 	if not ok then
-		error("data must be JSON-serializable", 0)
+		error(`data must be JSON-serializable: {json}`, 0)
 	elseif #json > MAX_TICKET_DATA_BYTES then
 		error(`data must be at most {MAX_TICKET_DATA_BYTES} bytes as JSON, got {#json}`, 0)
 	end
 	return self.httpService:JSONDecode(json)
 end
 
-function Lobby.addToPoolAsync(self: Lobby, data: { [string]: any }?): Types.Ticket
-	return createTicketAsync(self, copyData(self, data or {}))
+function Lobby.addToPoolAsync(self: Lobby, data: { [string]: any }): Types.Ticket
+	return createTicketAsync(self, copyData(self, data))
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)
