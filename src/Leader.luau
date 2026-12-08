@@ -312,6 +312,9 @@ local function proposeMatches(self: Leader, gen: number, live: { Types.Ticket })
 end
 
 local function tryTickAsync(self: Leader, era: number, gen: number): boolean
+	if not tryRenewAsync(self, era, gen) then
+		return false
+	end
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	self.pool:pruneTombstones(nowMs)
 	local joins = drainChangesAsync(self, era, nowMs)
@@ -321,9 +324,6 @@ local function tryTickAsync(self: Leader, era: number, gen: number): boolean
 	end
 	local matches: { Types.Match } = {}
 	if #live > 0 then
-		if not tryRenewAsync(self, era, gen) then
-			return false
-		end
 		matches = proposeMatches(self, gen, live)
 		if not tryRenewAsync(self, era, gen) then
 			return false

@@ -113,11 +113,25 @@ describe("Leader proposal checks", function()
 		expect(server.failed).toEqual({})
 	end)
 
-	it("renews the lease right before and right after the match function", function()
+	it("renews the lease before each drain and right after the match function", function()
 		local cloud = fakes.newCloud()
-		-- Records every write to a hash map or sorted map, in order, along with the match function's start and end.
+		-- Records every write to a hash map or sorted map and every ingest read, in order, along with the match
+		-- function's start and end.
 		local events: { string } = {}
 		local instrumented: { [any]: boolean } = {}
+		local getQueue = cloud.MemoryStoreService.GetQueue
+		cloud.MemoryStoreService.GetQueue = function(...)
+			local queue = getQueue(...)
+			if not instrumented[queue] then
+				instrumented[queue] = true
+				local readAsync = queue.ReadAsync
+				queue.ReadAsync = function(...)
+					table.insert(events, "ReadAsync")
+					return readAsync(...)
+				end
+			end
+			return queue
+		end
 		for _, getter in { "GetHashMap", "GetSortedMap" } do
 			local getMap = cloud.MemoryStoreService[getter]
 			cloud.MemoryStoreService[getter] = function(service, name: string)
@@ -152,10 +166,19 @@ describe("Leader proposal checks", function()
 
 		expect(#leaseLeftMs).toBeGreaterThanOrEqual(2)
 		for _, left in leaseLeftMs do
-			expect(left).toBeCloseTo(Constants.LEADER_LEASE_SECONDS * 1000, 3)
+			expect(left).toBeGreaterThan((Constants.LEADER_LEASE_SECONDS - 1) * 1000)
 		end
+		local lastRenewIndex = 0
+		local lastReadIndex = 0
 		for index, event in events do
-			if event == "match function end" then
+			if event == "UpdateAsync mm_leader_pool_Default" then
+				lastRenewIndex = index
+			elseif event == "ReadAsync" then
+				lastReadIndex = index
+			elseif event == "match function start" then
+				expect(lastRenewIndex).toBeGreaterThan(0)
+				expect(lastRenewIndex).toBeLessThan(lastReadIndex)
+			elseif event == "match function end" then
 				expect(events[index + 1]).toBe("UpdateAsync mm_leader_pool_Default")
 			end
 		end
