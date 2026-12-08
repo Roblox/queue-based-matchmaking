@@ -115,26 +115,28 @@ describe("Leader proposal checks", function()
 
 	it("renews the lease right before and right after the match function", function()
 		local cloud = fakes.newCloud()
-		-- Records every write to a hash map, in order, along with the match function's start and end.
+		-- Records every write to a hash map or sorted map, in order, along with the match function's start and end.
 		local events: { string } = {}
 		local instrumented: { [any]: boolean } = {}
-		local getHashMap = cloud.MemoryStoreService.GetHashMap
-		cloud.MemoryStoreService.GetHashMap = function(service, name: string)
-			local map = getHashMap(service, name)
-			if not instrumented[map] then
-				instrumented[map] = true
-				for _, method in { "SetAsync", "UpdateAsync" } do
-					local original = map[method]
-					map[method] = function(...)
-						table.insert(events, `{method} {name}`)
-						return original(...)
+		for _, getter in { "GetHashMap", "GetSortedMap" } do
+			local getMap = cloud.MemoryStoreService[getter]
+			cloud.MemoryStoreService[getter] = function(service, name: string)
+				local map = getMap(service, name)
+				if not instrumented[map] then
+					instrumented[map] = true
+					for _, method in { "SetAsync", "UpdateAsync" } do
+						local original = map[method]
+						map[method] = function(...)
+							table.insert(events, `{method} {name}`)
+							return original(...)
+						end
 					end
 				end
+				return map
 			end
-			return map
 		end
 		local server = fakes.newServer(cloud, "a")
-		local election = cloud.MemoryStoreService:GetHashMap("mm_leader_pool_Default")
+		local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
 		-- How much lease was left when each call started.
 		local leaseLeftMs = {}
 		server.register(function()

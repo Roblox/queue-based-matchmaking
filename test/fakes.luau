@@ -218,10 +218,25 @@ function fakes.newCloud()
 		end
 		local entries: { [string]: any } = {}
 		local map = {}
+		function map:GetAsync(key: string)
+			maybeFail("GetAsync")
+			local entry = entries[key]
+			return if isLive(entry) then copy(entry.value) else nil
+		end
 		function map:SetAsync(key: string, value: any, expirationSeconds: number)
 			maybeFail("SetAsync")
 			entries[key] = newEntry(value, expirationSeconds)
 			return true
+		end
+		function map:UpdateAsync(key: string, transform: (any) -> any, expirationSeconds: number)
+			maybeFail("UpdateAsync")
+			local entry = entries[key]
+			local value = transform(if isLive(entry) then copy(entry.value) else nil)
+			if value == nil then
+				return nil
+			end
+			entries[key] = newEntry(value, expirationSeconds)
+			return copy(value)
 		end
 		function map:GetRangeAsync(direction: Enum.SortDirection, count: number, lower: any, upper: any)
 			maybeFail("GetRangeAsync")
