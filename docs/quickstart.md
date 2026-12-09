@@ -2,7 +2,7 @@
 
 This example builds a simple 4-player skill-based matchmaker. We'll have a Lobby Place where players initially join and wait for matchmaking, and an Arena Place where the actual gameplay occurs. For brevity, error handling has been omitted.
 
-Prerequisite: install the library into `ServerStorage.QueueBasedMatchmaking` in both the Lobby and Arena Places. See [Installation](../README.md#installation).
+Prerequisite: install the module into `ServerStorage.QueueBasedMatchmaking` in both the Lobby and Arena Places. See [Installation](../README.md#installation).
 
 - [1. Register a pool](#1-register-a-pool)
 - [2. Queue players into a pool](#2-queue-players-into-a-pool)
@@ -146,7 +146,7 @@ local function matchFunction(live)
 		end
 	end
 
-	-- Give all the match proposals back to the matchmaker library
+	-- Give all the match proposals back to the matchmaker module
 	return proposals
 end
 ```
@@ -195,4 +195,4 @@ print("loaded match", match.matchId, "min/max skill:", matchData.minSkill, "/", 
 - Read [Best practices](best-practices.md) for guidelines on hardening and scaling this flow for a live experience.
 - Read [Writing a match function](writing-a-match-function.md) for guidelines on writing more sophisticated matchmaking.
 - Read the [API reference](api.md) for every function, method, option, and type.
-- Read [Architecture](architecture.md) for a deep dive on how the library works.
+- Read [Architecture](architecture.md) for a deep dive on how the module works.

@@ -1,43 +1,44 @@
 # Writing a match function
 
-Every tick, the pool's leader passes all waiting tickets to your `matchFunction` and creates matches from the proposals it returns. For the function signature, ticket fields, proposal validation, and limits, read the [API reference](api.md).
+On each run, the module passes all waiting tickets to your `matchFunction` and creates matches from the proposals it returns. For the function signature, ticket fields, proposal validation, and limits, read the [API reference](api.md).
 
-Keep three areas in mind when writing `matchFunction`:
+Focus on three areas when writing `matchFunction`:
 
-- **Performance.** Keep each run of `matchFunction` as quick and resource-efficient as possible.
-- **Matching logic.** Implement your game's rules for grouping waiting tickets into match proposals.
-- **Testing and rollout.** Verify your function locally and ship changes safely while older servers are still live.
+- **Performance.** Keep each run of `matchFunction` fast and responsive.
+- **Matching logic.** How you want to group waiting tickets into match proposals based on your game's needs.
+- **Testing and rollout.** Verify your function locally and safely roll out changes.
 
 ## Performance
 
-The library uses a single-leader model where one server runs `matchFunction` for the entire pool. See [Architecture](architecture.md) for details.
+In this module, one server is responsible for running `matchFunction` for all tickets in the pool (see [Architecture](architecture.md) for details). Because it runs on a live game server, performance is important. A poorly written `matchFunction` can cause several issues:
 
-The leader holds a 30-second lease and renews it on each tick. If a tick takes longer than 30 seconds, the leader loses its lease, drops that tick's matches, and triggers a new election that delays matching. For a smooth experience, ensure your `matchFunction` finishes within 30 seconds.
+- A CPU-intensive `matchFunction` takes CPU away from other scripts on that server.
+- A `matchFunction` that does not yield can stall the server game loop and drop server heartbeat.
+- A `matchFunction` that takes a long time delays match creation and makes players wait longer to join a game.
+- If a run takes longer than 30 seconds, its matches are dropped and matching is delayed. If runs repeatedly exceed 30 seconds, matching stalls completely.
 
-Even when a tick stays under 30 seconds, an inefficient `matchFunction` could hurt your experience in two ways. First, the leader is a live game server, so a heavy `matchFunction` takes CPU away from players on that server. Second, slower ticks delay match creation and increase player wait times. As a result, it is advised to have your `matchFunction` run as quickly as possible.
+Use these strategies to keep each run quick and responsive.
 
-Below are strategies to keep `matchFunction` fast and responsive.
+### Yield during execution
 
-### Yield during long runs
+`matchFunction` runs on a live game server alongside your gameplay scripts. While `matchFunction` runs without yielding, it blocks other Luau scripts on that server. Even a few milliseconds of continuous work can delay gameplay updates and cause lag for players on that server.
 
-`matchFunction` runs on a live game server alongside your gameplay scripts. While `matchFunction` runs without yielding, other Luau scripts on that server are blocked. Even a few milliseconds of continuous work can cause frame hitches for players on the server doing matching.
+Roblox servers step their game loop at 60 Hz, giving about 16.7 ms per step for the engine, your gameplay scripts, and `matchFunction`. If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every 1 to 2 ms. Yielding prevents `matchFunction` from blocking the server from advancing to the next step.
 
-If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every few milliseconds. Yielding lets the server finish its frame while keeping the full tick well within the 30-second lease.
+### Avoid extra work and network calls
 
-### Avoid network calls and extra work
+Put every value the matcher needs into `ticket.data` when you call `addToPoolAsync` so `matchFunction` does no extra lookups at match time. Avoid making external calls, such as `DataStoreService` or `HttpService` requests, inside `matchFunction`. Network calls add unpredictable latency that can push a run past the 30-second limit.
 
-Avoid slow external calls, such as `DataStoreService` or `HttpService` requests, inside `matchFunction`. Network calls add unpredictable latency that can push a tick past the 30-second lease. Put every value the matcher needs into `ticket.data` when you call `addToPoolAsync`, so no extra computation is needed at match time.
+### Index tickets
 
-### Index tickets across ticks
+`live` is an unordered array of every waiting ticket. Many matchmaking rules, such as skill-based matchmaking, need sorted tickets. Sorting all of `live` from scratch on every `matchFunction` run can be wasteful.
 
-`live` is an unordered array of every waiting ticket. Many matchmaking scenarios, such as skill-based matchmaking, rely on sorted tickets. Sorting all of `live` from scratch on every tick repeats work for tickets that have already been waiting.
+You can maintain an index outside `matchFunction` and update it incrementally from `live` instead of rebuilding it from scratch on every run. However, `matchFunction` can move to a different server at any time as servers start and stop. As a result, treat this cache as disposable and only store data you can rebuild from `live` alone.
 
-Because the same server stays leader across ticks, keep an index outside `matchFunction` and update it incrementally from `live`. Leadership can move to another server at any time, so make sure any state kept outside `matchFunction` can be rebuilt from `live` alone rather than storing non-recoverable state such as custom wait counters or match history.
-
-Each tick, `live` contains only tickets still waiting. Insert only tickets not yet in your index, drop any indexed ticket missing from `live`, and match directly from the sorted array:
+On each run, `live` holds only the tickets still waiting. Insert only tickets missing from your index, drop any indexed ticket missing from `live`, and match directly from the sorted array:
 
 ```lua
--- Persisted on the leader across ticks.
+-- Cached across runs.
 local indexed: { [string]: boolean } = {}
 local sorted = {}
 
@@ -67,17 +68,17 @@ local function matchFunction(live)
 end
 ```
 
-For pools grouped by discrete attributes such as mode or region, partitioning tickets into buckets by key keeps inserts and lookups constant time.
+For pools grouped by discrete attributes such as mode or region, partition tickets into buckets by key so inserts and lookups run in constant time.
 
 ## Matching logic
 
 Most match functions combine a few core patterns:
 
-- **Prioritize longest-waiting or scarce tickets.** Start building each match from the oldest ticket so players who have waited longest do not starve while newer tickets keep matching. In asymmetric modes, such as 1v4 or role-based queues, pick the scarcer role first and fill the rest of the match around it.
-- **Match parties as a single ticket.** Store a party's `userIds` in one ticket so every player in the party always lands in the same match. In `matchFunction`, you can also assign a ticket's players to the same in-game group, such as a team, and write those assignments into `matchData`.
+- **Prioritize longest-waiting or scarce tickets.** Start each match from the oldest ticket so players who waited longest do not starve while newer tickets match. In asymmetric modes, such as 1v4 or role-based queues, pick the scarcer role first and fill the remaining slots around it.
+- **Match parties as a single ticket.** Store a party's `userIds` in one ticket so every player in the party lands in the same match. Inside `matchFunction`, you can also assign a ticket's players to a team and write those assignments into `matchData`.
 - **Allow flexible match sizes.** Prefer a full match while tickets are fresh, then accept a smaller match once the oldest ticket passes a wait threshold.
-- **Share a pool across compatible modes.** If players can queue for multiple maps or modes at once, keep them in one pool with a `modes` list in `ticket.data` so each player can match into whichever mode fills first.
-- **Widen constraints as players wait.** Use `ticket.createdAtMs` to compute wait time, then relax thresholds such as skill gap over time:
+- **Share a pool across compatible modes.** If players can queue for multiple maps or modes at once, keep them in one pool with a `modes` list in `ticket.data` so each player matches into whichever mode fills first.
+- **Widen constraints as players wait.** Compute wait time from `ticket.createdAtMs`, then relax thresholds such as the maximum skill gap over time:
 
 ```lua
 local function maxSkillGap(ticket, nowMs: number): number
@@ -88,20 +89,20 @@ end
 ```
 
 > [!NOTE]
-> An unhandled error on a single ticket causes the entire tick to make no matches. Guard against missing or unexpected fields in `ticket.data`, especially during rollouts. See [Backwards compatibility](best-practices.md#backwards-compatibility).
+> An unhandled error on a single ticket causes the entire run to make no matches. Guard against missing or unexpected fields in `ticket.data`, especially during rollouts. See [Backwards compatibility](best-practices.md#backwards-compatibility).
 
 ## Testing and rollout
 
-Matchmaking requirements for a pool can change over time, so you may need to update `matchFunction`. To avoid breaking a live experience, test changes locally before publishing and roll them out behind a flag.
+Matchmaking rules change over time, so test updates to `matchFunction` locally before publishing and roll them out behind a flag.
 
 ### Local testing
 
-Unit test `matchFunction` with mock tickets to verify that tickets group as expected. Cover edge cases such as empty or single-ticket pools, wait-time expansion, oversized parties, and checking that returned proposals reference exact ticket tables from `live` without duplicates.
+Unit test `matchFunction` with mock tickets to verify how it groups players. Cover empty pools, single-ticket pools, wait-time expansion, and oversized parties. Also verify that returned proposals reference exact ticket tables from `live` with no duplicates.
 
-Copy the `Ticket` shape from `src/Types.luau`, freeze each mock ticket so accidental writes throw as they do in production, and assert on the returned proposals:
+Use the [`Ticket`](api.md#ticket) type from the API reference, freeze each mock ticket so accidental writes throw as they do in production, and assert on the returned proposals:
 
 ```lua
--- Copied from src/Types.luau.
+-- Matches the Ticket type in docs/api.md.
 type Ticket = {
 	id: string,
 	createdAtMs: number,
@@ -131,9 +132,9 @@ assert(proposals[1].tickets[1] == a and proposals[1].tickets[2] == b, "expected 
 
 ### Feature flags
 
-Use a [ConfigService](https://create.roblox.com/docs/reference/engine/classes/ConfigService) flag to switch between your old and new match functions at runtime. If a rollout causes problems, flip the flag back in Creator Hub to roll back without restarting servers. To swap `options.matchFunction` without publishing a new place version, see [Live option updates](best-practices.md#live-option-updates).
+Use a [`ConfigService`](https://create.roblox.com/docs/reference/engine/classes/ConfigService) flag to switch between your old match function and your new match function at runtime. If a rollout causes problems, flip the flag back in Creator Hub to roll back without restarting servers. To swap `options.matchFunction` without publishing a new place version, see [Live option updates](best-practices.md#live-option-updates).
 
-Fetch and refresh the config snapshot outside `matchFunction` so each tick only reads a local boolean:
+Fetch and refresh the config snapshot outside `matchFunction` so each run reads only a local boolean:
 
 ```lua
 local ConfigService = game:GetService("ConfigService")

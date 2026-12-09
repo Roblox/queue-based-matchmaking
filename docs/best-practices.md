@@ -4,12 +4,12 @@ Follow these practices to keep your matchmaking pools reliable and within Roblox
 
 ## Scale
 
-QueueBasedMatchmaking shares `MemoryStoreService` and `MessagingService` quotas with the rest of your experience. See [Architecture](architecture.md) for how the library uses both services.
+QueueBasedMatchmaking shares `MemoryStoreService` and `MessagingService` quotas with the rest of your experience. See [Architecture](architecture.md) for how the module uses both services.
 
 To stay within those quotas, apply these limits:
 
 - **Limit the number of pools.** Each pool adds `MemoryStoreService` and `MessagingService` overhead. Before adding a new pool to isolate tickets, enforce that separation inside `matchFunction`.
-- **Keep payloads small.** `ticket.data` allows up to 31 KB as JSON, and each `Match` allows up to 32 KB as JSON. Include only the fields your matcher and game servers need, and keep both `ticket.data` and `matchData` below a few hundred bytes. Smaller payloads use less MemoryStore quota, serialize faster, and increase the matchmaking throughput the library can support.
+- **Keep payloads small.** `ticket.data` allows up to 31 KB as JSON, and each `Match` allows up to 32 KB as JSON. Include only the fields your matcher and game servers need, and keep both `ticket.data` and `matchData` below a few hundred bytes. Smaller payloads use less MemoryStore quota, serialize faster, and increase the matchmaking throughput the module can support.
 - **Rate-limit client requests.** If a client triggers `addToPoolAsync` or `removeFromPoolAsync`, such as through a `RemoteEvent` for a queue button, enforce server-side cooldowns. Without cooldowns, one client can spam requests and exhaust your MemoryStore quota.
 
 ## Live option updates
@@ -63,12 +63,12 @@ end
 Pool [`Stats`](api.md#stats) refresh about every 10 seconds. Use them in these ways:
 
 - **Show live pool state.** Call [`matchmaker:getStats()`](api.md#getstats) on any registered server to read waiting ticket counts, active lobby counts, and the enqueue rate for lobby UI or debugging.
-- **Track built-in Creator Analytics events.** When at least one player is on the server running matchmaking, the library logs `MatchmakingLobbyCount`, `MatchmakingTicketCount`, and `MatchmakingTicketsPerSecond` to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) with `CustomField01` set to `Pool - <poolName>_<MatchmakingType>`.
+- **Track built-in Creator Analytics events.** When at least one player is on the server running matchmaking, the module logs `MatchmakingLobbyCount`, `MatchmakingTicketCount`, and `MatchmakingTicketsPerSecond` to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) with `CustomField01` set to `Pool - <poolName>_<MatchmakingType>`.
 - **Log custom metrics.** To track extra values such as match wait times or metrics from `matchFunction`, log them directly to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) from `matchFunction` or your callbacks.
 
 ## Player disconnects and teleports
 
-QueueBasedMatchmaking tracks tickets, not the players or parties stored inside them. The library does not detect disconnects, party changes, teleport failures, or server shutdowns. Track player state yourself on the server that called `addToPoolAsync`.
+QueueBasedMatchmaking tracks tickets, not the players or parties stored inside them. The module does not detect disconnects, party changes, teleport failures, or server shutdowns. Track player state yourself on the server that called `addToPoolAsync`.
 
 Respond to queue and party events with the methods in the [API reference](api.md):
 
@@ -83,7 +83,7 @@ During a place update, older and newer servers share the same pool. An older ser
 Keep `ticket.data`, `matchFunction`, `matchData`, and callbacks compatible in both directions as you update them:
 
 - Treat every new field as optional and fall back to a default when it is `nil`.
-- Keep old fields working until all older servers shut down. First, update `matchFunction` and callbacks to accept both the old shape and the new shape. Once every live server accepts the new shape, switch writers to it, then remove the old fallback in a later release.
+- Keep old fields working until all older servers shut down. First, update `matchFunction` and callbacks to accept both the old shape and the new shape. Once every live server accepts the new shape, you can remove the old fields in a later release.
 
 For example, if you add a `role` field to `ticket.data` and rename `map` to `mapId` in `matchData`, accept both shapes while older servers still run:
 

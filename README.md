@@ -1,6 +1,6 @@
 # QueueBasedMatchmaking
 
-QueueBasedMatchmaking is a cross-server matchmaking library for Roblox. Your servers submit tickets to a shared pool. You write the function that groups tickets into matches and the callbacks that handle each result.
+QueueBasedMatchmaking is a cross-server matchmaking module for Roblox. Your servers submit tickets to a shared pool. You write the function that groups tickets into matches and the callbacks that handle each result.
 
 ## Installation
 

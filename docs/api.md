@@ -47,7 +47,7 @@ Servers with different [`MatchmakingType`](https://create.roblox.com/docs/refere
 QueueBasedMatchmaking.getMatchAsync(matchId: string): Match
 ```
 
-Returns the [`Match`](#match) for `matchId` from any server, including servers that never called `registerAsync`. The library keeps each match for 5 minutes. Throws if no match exists for `matchId` or reading the match fails.
+Returns the [`Match`](#match) for `matchId` from any server, including servers that never called `registerAsync`. The module keeps each match for 5 minutes. Throws if no match exists for `matchId` or reading the match fails.
 
 ## Matchmaker methods
 
@@ -78,7 +78,7 @@ Cancels a waiting ticket that this server added and returns `true`. Before the c
 Returns `false` and does nothing if this server has no waiting ticket with `ticketId`, such as when the ticket already matched, expired, or belongs to another server. If sending the removal fails, `removeFromPoolAsync` throws and the ticket stays in the pool.
 
 > [!NOTE]
-> The library can process a removal after the ticket already matched. In that case, this server skips `onMatchFound` for that ticket, and the other servers in the match continue without that ticket's players.
+> The module can process a removal after the ticket already matched. In that case, this server skips `onMatchFound` for that ticket, and the other servers in the match continue without that ticket's players.
 
 <a id="getstats"></a>
 
@@ -112,8 +112,8 @@ After you call `unregisterAsync`:
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `matchFunction` | [`MatchFunction`](#matchfunction) | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
-| `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket that this server added to the match. The library does not retry errors, so handle retries and fallbacks inside this callback. Both `ticket` and `match` are immutable. |
-| `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket that this server added leaves the pool without a match. The library does not retry errors, so handle retries and fallbacks inside this callback. `ticket` is immutable. |
+| `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket that this server added to the match. The module does not retry errors, so handle retries and fallbacks inside this callback. Both `ticket` and `match` are immutable. |
+| `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket that this server added leaves the pool without a match. The module does not retry errors, so handle retries and fallbacks inside this callback. `ticket` is immutable. |
 | `tickIntervalSeconds` | `number` | `2` | Seconds between ticks. Must be greater than 0 and at most 10. |
 | `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be greater than 0 and at most 2147482. |
 | `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | Minimum log severity to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
@@ -127,18 +127,18 @@ After you call `unregisterAsync`:
 type MatchFunction = (live: { Ticket }) -> { MatchProposal }
 ```
 
-The library calls `matchFunction` every `tickIntervalSeconds` when at least one ticket waits in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order, and each ticket is immutable. Return an array of [`MatchProposal`](#matchproposal) tables.
+The module calls `matchFunction` every `tickIntervalSeconds` when at least one ticket waits in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order, and each ticket is immutable. Return an array of [`MatchProposal`](#matchproposal) tables.
 
 After `matchFunction` returns on each tick:
 
 1. If `matchFunction` errors or returns a non-table value, the tick makes no matches.
-2. Otherwise, the library validates each returned proposal in order and skips any invalid proposal. A proposal is valid when all of these conditions hold:
+2. Otherwise, the module validates each returned proposal in order and skips any invalid proposal. A proposal is valid when all of these conditions hold:
    - `tickets` is a nonempty array and `matchData` is a JSON-serializable table.
    - Every entry in `tickets` is an exact ticket table from `live`, not a copy.
    - No ticket appears twice in the same proposal or in an earlier valid proposal from the same tick.
    - No ticket has expired.
    - The resulting [`Match`](#match) fits within 32 KB as JSON.
-3. The library publishes each valid proposal as a [`Match`](#match), removes its tickets from the pool, runs `onMatchFound` on each ticket's owning server, and makes the match readable through [`getMatchAsync`](#getmatchasync).
+3. The module publishes each valid proposal as a [`Match`](#match), removes its tickets from the pool, runs `onMatchFound` on each ticket's owning server, and makes the match readable through [`getMatchAsync`](#getmatchasync).
 4. Tickets from invalid proposals stay in the pool for the next tick.
 
 See [Writing a match function](writing-a-match-function.md) for performance and design guidance.
@@ -175,7 +175,7 @@ type Match = {
 }
 ```
 
-The library creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`.
+The module creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`.
 
 ### `FailureReason`
 
