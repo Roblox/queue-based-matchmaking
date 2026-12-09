@@ -114,11 +114,8 @@ local function bootstrapAsync(self: Leader, era: number)
 	local history = Utils.retryWithBackoffAsync(function()
 		return self.history:loadAsync()
 	end, HISTORY_LOAD_ATTEMPTS, HISTORY_LOAD_RETRY_DELAY_SECONDS)
-	local nowMs = self.dateTime.now().UnixTimestampMillis
 	self.pool = Pool.new()
-	self.ingest:reset(
-		if history.ingestShardCount then { shardCount = history.ingestShardCount, createdAtMs = nowMs } else nil
-	)
+	self.ingest:reset(history.ingestShardCount)
 	for _, ticketId in history.ticketIds do
 		self.pool:remove(ticketId, history.untilMs)
 	end

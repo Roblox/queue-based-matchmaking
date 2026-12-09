@@ -179,12 +179,12 @@ describe("Lobby", function()
 		local ticket = lobby:addToPoolAsync({})
 		local ingest = lobby.ingest :: any
 		local addAsync = ingest.addAsync
-		ingest.addAsync = function(self, era, shardCount, event)
+		ingest.addAsync = function(self, era, event, expirationSeconds, shardCount)
 			if event.t == "TicketRemoval" and era == 1 then
 				-- Era 2's requeue carries the ticket over.
 				lobby:observeEra(2)
 			end
-			addAsync(self, era, shardCount, event)
+			addAsync(self, era, event, expirationSeconds, shardCount)
 		end
 
 		expect(lobby:removeFromPoolAsync(ticket.id)).toBe(true)

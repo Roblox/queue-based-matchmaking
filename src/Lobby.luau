@@ -97,6 +97,14 @@ local function nowMs(self: Lobby): number
 	return self.dateTime.now().UnixTimestampMillis
 end
 
+local function getSecondsUntilExpiration(self: Lobby, expiresAtMs: number): number?
+	local remainingMs = expiresAtMs - nowMs(self)
+	if remainingMs <= 0 then
+		return nil
+	end
+	return math.ceil(remainingMs / 1000)
+end
+
 -- Runs the callback in its own thread, so an error or yield in developer code can't break the lobby.
 local function spawnUserCallback(self: Lobby, name: string, callback: (...any) -> (), ...: any)
 	task.spawn(xpcall, callback, function(err)
@@ -107,14 +115,19 @@ end
 -- Only a ticket that was sent is removed, and sending needs an era. Resends while the era changes, since the new
 -- era's requeue may have carried the ticket over.
 local function sendRemovalAsync(self: Lobby, ticket: Types.Ticket): (boolean, any)
+	local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
+	local secondsUntilExpiration = getSecondsUntilExpiration(self, expiresAtMs)
+	if secondsUntilExpiration == nil then
+		return true
+	end
 	repeat
 		local era = self.currentEra :: number
 		local ok, err = pcall(function()
-			self.ingest:addAsync(era, self.ingestShardCount, {
+			self.ingest:addAsync(era, {
 				t = "TicketRemoval",
 				r = ticket.id,
-				e = ticket.createdAtMs + ticket.durationSeconds * 1000,
-			})
+				e = expiresAtMs,
+			}, secondsUntilExpiration, self.ingestShardCount)
 		end)
 		if not ok then
 			self.logger:Warn(`failed to send removal for ticket {ticket.id}: {err}`)
@@ -196,7 +209,14 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 	local tasks = {}
 	for _, batch in buildRequeueBatches(self) do
 		table.insert(tasks, function()
-			self.ingest:addAsync(era, self.ingestShardCount, batch)
+			local latestExpiresAtMs = -math.huge
+			for _, ticket in batch.a do
+				latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+			end
+			local secondsUntilExpiration = getSecondsUntilExpiration(self, latestExpiresAtMs)
+			if secondsUntilExpiration then
+				self.ingest:addAsync(era, batch, secondsUntilExpiration, self.ingestShardCount)
+			end
 		end)
 	end
 	local ok = true
@@ -271,11 +291,15 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 		self.unsentTicketIds[ticket.id] = true
 	else
 		local ok, err = pcall(function()
-			self.ingest:addAsync(era, self.ingestShardCount, {
-				t = "TicketAdd",
-				a = ticket,
-				o = self.jobId,
-			})
+			local secondsUntilExpiration =
+				getSecondsUntilExpiration(self, ticket.createdAtMs + ticket.durationSeconds * 1000)
+			if secondsUntilExpiration then
+				self.ingest:addAsync(era, {
+					t = "TicketAdd",
+					a = ticket,
+					o = self.jobId,
+				}, secondsUntilExpiration, self.ingestShardCount)
+			end
 		end)
 		if not ok then
 			if self.ticketById[ticket.id] == ticket then
