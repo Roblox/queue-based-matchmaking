@@ -62,8 +62,8 @@ describe("Ingest", function()
 
 	it("drains each added event once, from the era it was added in", function()
 		local ingest = newIngest(fakes.newCloud())
-		ingest:addAsync(1, nil, ticketAdd("t1"))
-		ingest:addAsync(2, nil, ticketAdd("t2"))
+		ingest:addAsync(1, ticketAdd("t1"), 60)
+		ingest:addAsync(2, ticketAdd("t2"), 60)
 
 		local drained = ingest:drainAsync(1, 0)
 		expect(#drained).toBe(1)
@@ -74,8 +74,8 @@ describe("Ingest", function()
 
 	it("drops events once the tickets they name expire", function()
 		local ingest = newIngest(fakes.newCloud())
-		ingest:addAsync(1, nil, ticketAdd("t"))
-		ingest:addAsync(1, nil, { t = "TicketRemoval", r = "t", e = os.clock() * 1000 + 60000 })
+		ingest:addAsync(1, ticketAdd("t"), 60)
+		ingest:addAsync(1, { t = "TicketRemoval", r = "t", e = os.clock() * 1000 + 60000 }, 60)
 		fakes.advance(61)
 
 		expect(ingest:drainAsync(1, 0)).toEqual({})
@@ -85,7 +85,7 @@ describe("Ingest", function()
 		local cloud = fakes.newCloud()
 		local warnings = {}
 		local ingest = newIngest(cloud, warnings)
-		ingest:addAsync(1, nil, ticketAdd("t"))
+		ingest:addAsync(1, ticketAdd("t"), 60)
 		cloud.failNext("ReadAsync")
 
 		expect(ingest:drainAsync(1, 0)).toEqual({})
@@ -98,7 +98,7 @@ describe("Ingest", function()
 			local ingest = newIngest(fakes.newCloud())
 			ingest:reset({ shardCount = restored, createdAtMs = 0 })
 			for index = 1, 20 do
-				ingest:addAsync(1, ingest:getShardCount(), ticketAdd(`t{index}`))
+				ingest:addAsync(1, ticketAdd(`t{index}`), 60, ingest:getShardCount())
 			end
 			expect(#ingest:drainAsync(1, 0)).toBe(20)
 		end
@@ -112,7 +112,7 @@ describe("Ingest", function()
 		ingest:drainAsync(1, nowMs)
 		for _ = 1, 3 do
 			for index = 1, 1500 do
-				ingest:addAsync(1, oldCount, ticketAdd(`t{index}`))
+				ingest:addAsync(1, ticketAdd(`t{index}`), 60, oldCount)
 			end
 			nowMs += 1000
 			expect(#ingest:drainAsync(1, nowMs)).toBe(1500)
@@ -122,8 +122,8 @@ describe("Ingest", function()
 
 		-- Lobbies that haven't heard the new count keep writing with the old one.
 		for index = 1, 50 do
-			ingest:addAsync(1, newCount, ticketAdd(`new{index}`))
-			ingest:addAsync(1, oldCount, ticketAdd(`old{index}`))
+			ingest:addAsync(1, ticketAdd(`new{index}`), 60, newCount)
+			ingest:addAsync(1, ticketAdd(`old{index}`), 60, oldCount)
 		end
 		expect(#ingest:drainAsync(1, nowMs + 1000)).toBe(100)
 	end)

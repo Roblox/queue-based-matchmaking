@@ -111,35 +111,21 @@ local function setShardCount(self: Ingest, shardCount: number, nowMs: number)
 	end
 end
 
-local function getTicketExpiresAtMs(ticket: Types.Ticket): number
-	return ticket.createdAtMs + ticket.durationSeconds * 1000
-end
-
--- An event expires with the last ticket it names, so a removal never expires before its add.
-local function getExpiresAtMs(event: Types.IngestEvent): number
-	if event.t == "TicketAdd" then
-		return getTicketExpiresAtMs(event.a)
-	elseif event.t == "TicketAddBatch" then
-		local latest = -math.huge
-		for _, ticket in event.a do
-			latest = math.max(latest, getTicketExpiresAtMs(ticket))
-		end
-		return latest
-	end
-	return event.e
-end
-
 -- Sharded by ticket id, so a ticket's add and removal go to the same queue. A requeue batch goes to its first
 -- ticket's queue, so its other tickets' removals can be drained first; the pool's tombstones cover that. A lobby
 -- that hasn't heard from a leader passes nil and uses MIN_SHARD_COUNT, where every leader starts.
-function Ingest.addAsync(self: Ingest, era: number, shardCount: number?, event: Types.IngestEvent)
+function Ingest.addAsync(
+	self: Ingest,
+	era: number,
+	event: Types.IngestEvent,
+	expirationSeconds: number,
+	shardCount: number?
+)
 	local ticketId = if event.t == "TicketAdd"
 		then event.a.id
 		elseif event.t == "TicketAddBatch" then event.a[1].id
 		else event.r
 	local shard = Utils.hash(ticketId, shardCount or MIN_SHARD_COUNT) + 1
-	local nowMs = self.dateTime.now().UnixTimestampMillis
-	local expirationSeconds = math.max(math.ceil((getExpiresAtMs(event) - nowMs) / 1000), 1)
 	getQueue(self, era, shard):AddAsync(event, expirationSeconds)
 end
 
