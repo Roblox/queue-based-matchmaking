@@ -48,7 +48,7 @@ Installing through [Wally](https://wally.run/) will be supported soon.
 
 ## Releases
 
-Releases follow [semantic versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). A major version of `0` indicates a prerelease.
+During beta, releases will be versioned `v0.x.y`, with `x` bumps including breaking changes and `y` bumps being backwards compatible
 
 View all releases on [GitHub Releases](https://github.com/Roblox/queue-based-matchmaking/releases):
 
