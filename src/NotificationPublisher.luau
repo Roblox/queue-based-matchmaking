@@ -30,11 +30,11 @@ local Utils = require(script.Parent.Utils)
 local HEARTBEAT_INTERVAL_MS = Constants.LEADER_LEASE_SECONDS / 3 * 1000
 local ARCHIVE_ATTEMPTS = 2
 local ARCHIVE_RETRY_DELAY_SECONDS = 0.5
--- A 3-byte bloom block encodes to 4 base64 characters with no "=" padding and holds 2 keys at 12 bits each.
-local BLOOM_BLOCK_BYTES = 3
-local BLOOM_BLOCK_CHARACTERS = 4
-local BLOOM_KEYS_PER_BLOCK = 2
-local BLOOM_MIN_BLOCKS = 16
+-- A 6-byte bloom block encodes to 8 base64 characters with no "=" padding and holds 3 keys at 16 bits each.
+local BLOOM_BLOCK_BYTES = 6
+local BLOOM_BLOCK_CHARACTERS = 8
+local BLOOM_KEYS_PER_BLOCK = 3
+local BLOOM_MIN_BLOCKS = 8
 
 local NotificationPublisher = {}
 NotificationPublisher.__index = NotificationPublisher
