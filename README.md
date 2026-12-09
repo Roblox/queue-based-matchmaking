@@ -1,39 +1,57 @@
 # QueueBasedMatchmaking
 
-Cross-server matchmaking running fully on Roblox. Your servers submit tickets to a shared pool, and you decide how to match them and what to do when a match is found.
+QueueBasedMatchmaking is a cross-server matchmaking library for Roblox. Your servers submit tickets to a shared pool. You write the function that groups tickets into matches and the callbacks that handle each result.
 
 ## Installation
 
-The module runs only on the server. Copy `src` into your project as `lib/QueueBasedMatchmaking` and keep `init.luau`. Map that folder into `ServerStorage` as a `ModuleScript` named `QueueBasedMatchmaking` in your [Rojo](https://rojo.space/) project file, such as `default.project.json`:
+### File system
 
-```json
-{
-	"name": "my-place",
-	"tree": {
-		"$className": "DataModel",
-		"ServerStorage": {
-			"$className": "ServerStorage",
-			"QueueBasedMatchmaking": {
-				"$path": "lib/QueueBasedMatchmaking"
-			}
-		}
-	}
-}
-```
+QueueBasedMatchmaking runs only on the server.
 
-Require the module from a server script:
+1. Download a release archive from [GitHub Releases](https://github.com/Roblox/queue-based-matchmaking/releases).
+2. Copy `src` from the archive into your project as `lib/QueueBasedMatchmaking` and keep `init.luau`.
+3. Map that folder into `ServerStorage` as a `ModuleScript` named `QueueBasedMatchmaking` in your [Rojo](https://rojo.space/) project file, such as `default.project.json`:
 
-```lua
-local ServerStorage = game:GetService("ServerStorage")
-local QueueBasedMatchmaking = require(ServerStorage.QueueBasedMatchmaking)
-```
+   ```json
+   {
+   	"name": "my-place",
+   	"tree": {
+   		"$className": "DataModel",
+   		"ServerStorage": {
+   			"$className": "ServerStorage",
+   			"QueueBasedMatchmaking": {
+   				"$path": "lib/QueueBasedMatchmaking"
+   			}
+   		}
+   	}
+   }
+   ```
+
+4. Require the module from a server script:
+
+   ```lua
+   local ServerStorage = game:GetService("ServerStorage")
+   local QueueBasedMatchmaking = require(ServerStorage.QueueBasedMatchmaking)
+   ```
+
+### Wally
+
+Installing through [Wally](https://wally.run/) will be supported soon.
 
 ## Documentation
 
-- [Quickstart](docs/quickstart.md) builds a 4-player skill-based matchmaking flow across a lobby and arena place.
-- [Writing a match function](docs/writing-a-match-function.md) covers performance, matching logic, and testing and rollout.
+- [Quickstart](docs/quickstart.md) builds a 4-player skill-based matchmaking flow across a lobby place and an arena place.
+- [Writing a match function](docs/writing-a-match-function.md) covers performance, matching logic, testing, and rollout.
 - [Best practices](docs/best-practices.md) covers operating and scaling matchmaking in a live experience.
 - [API reference](docs/api.md) documents every function, method, option, and type.
+
+## Releases
+
+Releases follow [semantic versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). A major version of `0` indicates a prerelease.
+
+View all releases on [GitHub Releases](https://github.com/Roblox/queue-based-matchmaking/releases):
+
+- [v0.1.0](https://github.com/Roblox/queue-based-matchmaking/releases/tag/v0.1.0): initial prerelease.
 
 ## Contributing
 
