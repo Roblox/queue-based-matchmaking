@@ -28,16 +28,16 @@
 QueueBasedMatchmaking.registerAsync(poolName: string, options: MatchmakerOptions): Matchmaker
 ```
 
-Call `registerAsync` on every server that needs to add tickets, remove tickets, or read pool stats. Returns a [`Matchmaker`](#matchmaker-methods) that provides those methods for the pool.
+Registers this server with `poolName` and returns a [`Matchmaker`](#matchmaker-methods) for that pool. Call `registerAsync` on every server that adds tickets, removes tickets, or reads pool stats.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `poolName` | `string` | 1 to 30 characters. |
-| `options` | [`MatchmakerOptions`](#matchmakeroptions) | Configuration for the matchmaker. See [`MatchmakerOptions`](#matchmakeroptions). |
+| `options` | [`MatchmakerOptions`](#matchmakeroptions) | Configuration for the matchmaker. |
 
-Throws if `poolName` or `options` is invalid, or if this server already registered `poolName` and hasn't finished unregistering it.
+Throws if `poolName` or `options` is invalid, or if this server already registered `poolName` and has not finished unregistering it.
 
-Servers with a different [`MatchmakingType`](https://create.roblox.com/docs/reference/engine/enums/MatchmakingType) use separate pools, even with the same `poolName`.
+Servers with different [`MatchmakingType`](https://create.roblox.com/docs/reference/engine/enums/MatchmakingType) values use separate pools, even when they pass the same `poolName`.
 
 <a id="getmatchasync"></a>
 
@@ -47,7 +47,7 @@ Servers with a different [`MatchmakingType`](https://create.roblox.com/docs/refe
 QueueBasedMatchmaking.getMatchAsync(matchId: string): Match
 ```
 
-Returns the [`Match`](#match) for `matchId`. Works on any server, including one that never called `registerAsync`. Throws if the match isn't found or if a MemoryStore read fails. The library keeps each match for 5 minutes.
+Returns the [`Match`](#match) for `matchId` from any server, including servers that never called `registerAsync`. The library keeps each match for 5 minutes. Throws if no match exists for `matchId` or reading the match fails.
 
 ## Matchmaker methods
 
@@ -58,12 +58,12 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 ### `matchmaker:addToPoolAsync(data)`
 
 ```lua
-matchmaker:addToPoolAsync(data: { [string]: any }?): Ticket
+matchmaker:addToPoolAsync(data: { [string]: any }): Ticket
 ```
 
-Creates a ticket in the pool containing `data` and returns it. If `data` is `nil`, it defaults to `{}`. The returned [`Ticket`](#ticket) is immutable.
+Creates an immutable [`Ticket`](#ticket) in the pool with `data` and returns it.
 
-Throws if `data` is invalid or over 31 KB, if the pool is unregistered, or on internal errors.
+Throws if `data` is not a JSON-serializable table, if `data` exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 <a id="removefrompoolasync"></a>
 
@@ -73,12 +73,12 @@ Throws if `data` is invalid or over 31 KB, if the pool is unregistered, or on in
 matchmaker:removeFromPoolAsync(ticketId: string): boolean
 ```
 
-Cancels a waiting ticket added by this server. This server runs `onTicketFailed` with `"Removed"` before the call returns.
+Cancels a waiting ticket that this server added and returns `true`. Before the call returns, this server runs `onTicketFailed` with `"Removed"`.
 
-Does nothing and returns `false` if this server doesn't have a waiting ticket with that ID, for example after the ticket matches, expires, or was added by another server. If sending the removal fails, this method throws and the ticket stays in the pool.
+Returns `false` and does nothing if this server has no waiting ticket with `ticketId`, such as when the ticket already matched, expired, or belongs to another server. If sending the removal fails, `removeFromPoolAsync` throws and the ticket stays in the pool.
 
 > [!NOTE]
-> A removal may be processed after the ticket has already matched. When this happens, this server skips `onMatchFound` for that ticket, and the other servers in the match play without that ticket's players.
+> The leader can process a removal after the ticket already matched. In that case, this server skips `onMatchFound` for that ticket, and the other servers in the match continue without that ticket's players.
 
 <a id="getstats"></a>
 
@@ -88,7 +88,7 @@ Does nothing and returns `false` if this server doesn't have a waiting ticket wi
 matchmaker:getStats(): Stats?
 ```
 
-Returns the pool's immutable [`Stats`](#stats), refreshed about every 10 seconds. Returns `nil` if this server hasn't received stats yet.
+Returns the pool's immutable [`Stats`](#stats), which the leader refreshes about every 10 seconds. Returns `nil` if this server has not received stats yet.
 
 <a id="unregisterasync"></a>
 
@@ -98,12 +98,12 @@ Returns the pool's immutable [`Stats`](#stats), refreshed about every 10 seconds
 matchmaker:unregisterAsync()
 ```
 
-Closes the matchmaker and yields until it has closed. You can then register the pool name again. Matchmakers close on their own at server shutdown.
+Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. Matchmakers close automatically when the server shuts down.
 
 After you call `unregisterAsync`:
 
-- This server's tickets stay in the pool, and `onMatchFound` and `"Expired"` `onTicketFailed` callbacks stop running.
-- `addToPoolAsync` throws. `removeFromPoolAsync` still works on waiting tickets added by this server and still runs `onTicketFailed` with `"Removed"`.
+- This server's tickets stay in the pool, and this server stops running `onMatchFound` and `"Expired"` `onTicketFailed` callbacks.
+- `addToPoolAsync` throws. `removeFromPoolAsync` still cancels waiting tickets that this server added and runs `onTicketFailed` with `"Removed"`.
 
 ## Types
 
@@ -112,14 +112,14 @@ After you call `unregisterAsync`:
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `matchFunction` | [`MatchFunction`](#matchfunction) | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
-| `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket added by this server in the match and is not retried on error. Handle retries and fallback logic inside this function. Both `ticket` and `match` are immutable. |
-| `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket added by this server leaves the pool without a match and is not retried on error. Handle retries and fallback logic inside this function. `ticket` is immutable. |
-| `tickIntervalSeconds` | `number` | `2` | Seconds between ticks. Must be above 0 and at most 10. |
-| `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be above 0 and at most 2147482. |
-| `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | The least severe log to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
+| `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket that this server added to the match. The library does not retry errors, so handle retries and fallbacks inside this callback. Both `ticket` and `match` are immutable. |
+| `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket that this server added leaves the pool without a match. The library does not retry errors, so handle retries and fallbacks inside this callback. `ticket` is immutable. |
+| `tickIntervalSeconds` | `number` | `2` | Seconds between ticks. Must be greater than 0 and at most 10. |
+| `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be greater than 0 and at most 2147482. |
+| `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | Minimum log severity to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
 
 > [!NOTE]
-> The matchmaker reads the `options` table live, so assigning to its fields updates the pool without a restart. Invalid assignments throw without changing the previous value, and assigning `nil` to an optional field resets it to its default.
+> The matchmaker reads the `options` table live, so assigning to its fields updates the pool without a restart. Invalid assignments throw and leave the previous value unchanged. Assigning `nil` to an optional field resets it to its default.
 
 ### `MatchFunction`
 
@@ -127,21 +127,21 @@ After you call `unregisterAsync`:
 type MatchFunction = (live: { Ticket }) -> { MatchProposal }
 ```
 
-The library calls `matchFunction` every `tickIntervalSeconds` whenever at least one ticket is waiting in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no particular order, and each ticket is immutable. Return an array of [`MatchProposal`](#matchproposal) tables.
+The library calls `matchFunction` every `tickIntervalSeconds` when at least one ticket waits in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order, and each ticket is immutable. Return an array of [`MatchProposal`](#matchproposal) tables.
 
 After `matchFunction` returns on each tick:
 
 1. If `matchFunction` errors or returns a non-table value, the tick makes no matches.
-2. Otherwise, the library validates each returned proposal in order and skips any invalid proposal. A proposal is valid when:
+2. Otherwise, the library validates each returned proposal in order and skips any invalid proposal. A proposal is valid when all of these conditions hold:
    - `tickets` is a nonempty array and `matchData` is a JSON-serializable table.
    - Every entry in `tickets` is an exact ticket table from `live`, not a copy.
    - No ticket appears twice in the same proposal or in an earlier valid proposal from the same tick.
    - No ticket has expired.
-   - The resulting [`Match`](#match) fits in 32 KB as JSON.
-3. Each valid proposal is published as a [`Match`](#match). Its tickets are removed from the pool, `onMatchFound` runs on each ticket's owning server, and [`getMatchAsync`](#getmatchasync) can read the match.
+   - The resulting [`Match`](#match) fits within 32 KB as JSON.
+3. The library publishes each valid proposal as a [`Match`](#match), removes its tickets from the pool, runs `onMatchFound` on each ticket's owning server, and makes the match readable through [`getMatchAsync`](#getmatchasync).
 4. Tickets from invalid proposals stay in the pool for the next tick.
 
-See [Writing a match function](writing-a-match-function.md) for performance and design tips.
+See [Writing a match function](writing-a-match-function.md) for performance and design guidance.
 
 ### `Ticket`
 
@@ -163,7 +163,7 @@ type MatchProposal = {
 }
 ```
 
-Returned in an array by [`MatchFunction`](#matchfunction) to propose a match.
+`MatchFunction` returns an array of `MatchProposal` tables to propose matches.
 
 ### `Match`
 
@@ -175,7 +175,7 @@ type Match = {
 }
 ```
 
-Created from a valid [`MatchProposal`](#matchproposal) with a generated `matchId` and the `id` of each ticket in `proposal.tickets`.
+The library creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`.
 
 ### `FailureReason`
 
@@ -186,7 +186,7 @@ type FailureReason = "Expired" | "Removed"
 | Reason | Meaning |
 | --- | --- |
 | `"Expired"` | The ticket waited `ticketDurationSeconds` without a match. |
-| `"Removed"` | This server removed it with `removeFromPoolAsync`. |
+| `"Removed"` | This server removed the ticket with `removeFromPoolAsync`. |
 
 ### `LogLevel`
 
@@ -194,14 +194,14 @@ type FailureReason = "Expired" | "Removed"
 type LogLevel = "Info" | "Warn" | "None"
 ```
 
-Logs go through `LogService` under `QueueBasedMatchmaking` and count toward your log quota. `"Info"` logs every tick and ticket. `"Warn"` logs only problems.
+Logs go through `LogService` under `QueueBasedMatchmaking` and count toward your log quota. `"Info"` logs every tick and ticket. `"Warn"` logs only warnings. `"None"` disables logging.
 
 ### `Stats`
 
 ```lua
 type Stats = {
-	lobbyCount: number, -- Servers with waiting tickets.
-	ticketCount: number, -- Waiting tickets.
-	ticketsEnqueuedPerSecond: number?,
+	lobbyCount: number, -- Number of servers with waiting tickets.
+	ticketCount: number, -- Number of waiting tickets.
+	ticketsEnqueuedPerSecond: number?, -- Rate of tickets enqueued per second.
 }
 ```
