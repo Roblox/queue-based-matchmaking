@@ -96,7 +96,7 @@ describe("Ingest", function()
 	it("drains events written with a shard count restored from a previous leader", function()
 		for _, restored in { 0, 4, 1000 } do
 			local ingest = newIngest(fakes.newCloud())
-			ingest:reset({ shardCount = restored, createdAtMs = 0 })
+			ingest:reset(restored)
 			for index = 1, 20 do
 				ingest:addAsync(1, ticketAdd(`t{index}`), 60, ingest:getShardCount())
 			end
@@ -107,8 +107,7 @@ describe("Ingest", function()
 	it("adds shards under sustained load and still drains events written with the old count", function()
 		local ingest = newIngest(fakes.newCloud())
 		local oldCount = ingest:getShardCount()
-		-- Past the scale-up cooldown, which starts at createdAtMs 0.
-		local nowMs = 200000
+		local nowMs = 0
 		ingest:drainAsync(1, nowMs)
 		for _ = 1, 3 do
 			for index = 1, 1500 do
@@ -118,7 +117,7 @@ describe("Ingest", function()
 			expect(#ingest:drainAsync(1, nowMs)).toBe(1500)
 		end
 		local newCount = ingest:getShardCount()
-		expect(newCount).toBeGreaterThan(oldCount)
+		expect(newCount).toBe(2)
 
 		-- Lobbies that haven't heard the new count keep writing with the old one.
 		for index = 1, 50 do
