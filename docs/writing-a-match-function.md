@@ -23,7 +23,7 @@ Use these strategies to keep each run quick and responsive.
 
 `matchFunction` runs on a live game server alongside your gameplay scripts. While `matchFunction` runs without yielding, it blocks other Luau scripts on that server. Even a few milliseconds of continuous work can delay gameplay updates and cause lag for players on that server.
 
-Roblox servers step their game loop at 60 Hz, giving about 16.7 ms per step for the engine, your gameplay scripts, and `matchFunction`. If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every 1 to 2 ms. Yielding prevents `matchFunction` from blocking the server from advancing to the next step.
+To maintain the 60 FPS [server heartbeat](https://create.roblox.com/docs/performance-optimization/identify#server-compute) cap, each frame in the [task scheduler](https://create.roblox.com/docs/performance-optimization/microprofiler/task-scheduler) has about 16.7 ms for the engine, your gameplay scripts, and `matchFunction`. Exceeding 16.7 ms reduces the server's frame rate. If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every 1 to 2 ms. Yielding prevents `matchFunction` from blocking the server from advancing to the next frame.
 
 ### Avoid extra work and network calls
 
@@ -31,9 +31,9 @@ Put every value the matcher needs into `ticket.data` when you call `addToPoolAsy
 
 ### Index tickets
 
-`live` is an unordered array of every waiting ticket. Many matchmaking rules, such as skill-based matchmaking, need sorted tickets. Sorting all of `live` from scratch on every `matchFunction` run can be wasteful.
+The input to the `matchFunction` is an unordered array of every waiting ticket. There are many cases, such as skill-based matchmaking, which need the tickets to be sorted in a specific way. Sorting all of `live` from scratch on every `matchFunction` run is inefficient.
 
-You can maintain an index outside `matchFunction` and update it incrementally from `live` instead of rebuilding it from scratch on every run. However, `matchFunction` can move to a different server at any time as servers start and stop. As a result, treat this cache as disposable and only store data you can rebuild from `live` alone.
+Instead, you can maintain an index outside `matchFunction` and update it incrementally from the input instead of rebuilding it from scratch on every run. However, `matchFunction` can move to a different server at any time as servers start and stop. You shoud make sure you can rebuild your indexes on any server given the list of tickets.
 
 On each run, `live` holds only the tickets still waiting. Insert only tickets missing from your index, drop any indexed ticket missing from `live`, and match directly from the sorted array:
 
