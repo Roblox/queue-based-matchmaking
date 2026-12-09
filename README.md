@@ -44,6 +44,7 @@ Installing through [Wally](https://wally.run/) will be supported soon.
 - [Writing a match function](docs/writing-a-match-function.md) covers performance, matching logic, testing, and rollout.
 - [Best practices](docs/best-practices.md) covers operating and scaling matchmaking in a live experience.
 - [API reference](docs/api.md) documents every function, method, option, and type.
+- [Architecture](docs/architecture.md) explains the single-leader design, MemoryStore and MessagingService usage, and scaling trade-offs.
 
 ## Releases
 

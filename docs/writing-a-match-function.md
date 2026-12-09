@@ -113,7 +113,7 @@ end
 
 ## Testing and rollout
 
-Matchmaking rules change over time, so test updates to `matchFunction` locally before publishing and roll them out behind a flag.
+Matchmaking rules change over time, so test updates to `matchFunction` locally before publishing and roll them out safely.
 
 ### Local testing
 
@@ -150,40 +150,6 @@ assert(#proposals == 1, "expected one match")
 assert(proposals[1].tickets[1] == a and proposals[1].tickets[2] == b, "expected a and b to match")
 ```
 
-### Feature flags
+### Rollout
 
-Use a [`ConfigService`](https://create.roblox.com/docs/reference/engine/classes/ConfigService) flag to switch between your old match function and your new match function at runtime. If a rollout causes problems, flip the flag back in Creator Hub to roll back without restarting servers. To swap `options.matchFunction` without publishing a new place version, see [Live option updates](best-practices.md#live-option-updates).
-
-Fetch and refresh the config snapshot outside `matchFunction` so each run reads only a local boolean:
-
-```lua
-local ConfigService = game:GetService("ConfigService")
-
-local useMatchV2 = false
-
-local ok, config = pcall(ConfigService.GetConfigAsync, ConfigService)
-if ok then
-	useMatchV2 = config:GetValue("UseMatchV2") == true
-	config.UpdateAvailable:Connect(function()
-		config:Refresh()
-		useMatchV2 = config:GetValue("UseMatchV2") == true
-	end)
-end
-
-local function matchV1(live)
-	-- Existing matching logic.
-	return {}
-end
-
-local function matchV2(live)
-	-- New matching logic behind the flag.
-	return {}
-end
-
-local function matchFunction(live)
-	if useMatchV2 then
-		return matchV2(live)
-	end
-	return matchV1(live)
-end
-```
+To switch between match functions or roll back a change without restarting servers, reassign `options.matchFunction` at runtime using [`ConfigService`](https://create.roblox.com/docs/reference/engine/classes/ConfigService). See [Live option updates](best-practices.md#live-option-updates) for how to wire this up, and [Backwards compatibility](best-practices.md#backwards-compatibility) for handling mixed server versions during a rollout.

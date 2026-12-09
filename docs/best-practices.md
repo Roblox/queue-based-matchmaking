@@ -6,7 +6,7 @@ Follow these practices to keep your matchmaking pools reliable and within Roblox
 
 QueueBasedMatchmaking shares `MemoryStoreService` and `MessagingService` quotas with the rest of your experience. See [Architecture](architecture.md) for how the module uses both services.
 
-To stay within those quotas, apply these limits:
+To stay within those quotas, you can do the following:
 
 - **Limit the number of pools.** Each pool adds `MemoryStoreService` and `MessagingService` overhead. Before adding a new pool to isolate tickets, enforce that separation inside `matchFunction`.
 - **Keep payloads small.** `ticket.data` allows up to 31 KB as JSON, and each `Match` allows up to 32 KB as JSON. Include only the fields your matcher and game servers need, and keep both `ticket.data` and `matchData` below a few hundred bytes. Smaller payloads use less MemoryStore quota, serialize faster, and increase the matchmaking throughput the module can support.
@@ -16,7 +16,7 @@ To stay within those quotas, apply these limits:
 
 The matchmaker reads the `options` table passed to `registerAsync` live. Assigning to its fields updates the pool at runtime. See [`MatchmakerOptions`](api.md#matchmakeroptions) for how option updates behave.
 
-- To update settings such as `tickIntervalSeconds`, `ticketDurationSeconds`, or `logLevel` at runtime, use [`ConfigService`](https://create.roblox.com/docs/reference/engine/classes/ConfigService).
+- To update settings such as `tickIntervalSeconds`, `ticketDurationSeconds`, or `logLevel` at runtime, or to toggle between match functions in your place, use [`ConfigService`](https://create.roblox.com/docs/reference/engine/classes/ConfigService).
 - To swap `matchFunction` or callbacks without publishing a new place version, load a versioned `ModuleScript` with [`InsertService`](https://create.roblox.com/docs/reference/engine/classes/InsertService).
 
 ```lua
@@ -70,7 +70,7 @@ Pool [`Stats`](api.md#stats) refresh about every 10 seconds. Use them in these w
 
 QueueBasedMatchmaking tracks tickets, not the players or parties stored inside them. The module does not detect disconnects, party changes, teleport failures, or server shutdowns. Track player state yourself on the server that called `addToPoolAsync`.
 
-Respond to queue and party events with the methods in the [API reference](api.md):
+You can respond to queue and party events with the methods in the [API reference](api.md). Below are some common ways to do so:
 
 - **Player cancels or server shuts down.** Call `removeFromPoolAsync` when a player leaves the queue or when the server shuts down in `game:BindToClose`.
 - **Player disconnects.** In `Players.PlayerRemoving`, call `removeFromPoolAsync` for a solo ticket. For a party ticket, leave the ticket in the pool if the remaining players can still match, cancel it with `removeFromPoolAsync` and requeue the remaining players, or cancel it without requeuing.
