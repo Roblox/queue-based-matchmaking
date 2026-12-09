@@ -26,6 +26,9 @@ local Services = require(script.Parent.Services)
 local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
+-- Bounds how many lobbies read one partition per notification, keeping its key under MemoryStore's per-key read limit.
+local MAX_TICKETS_PER_PARTITION = 500
+
 local MatchResults = {}
 MatchResults.__index = MatchResults
 
@@ -61,18 +64,24 @@ local function partitionMatches(self: MatchResults, matches: { Types.Match }): (
 	local emptyPartitionBytes = Utils.getJsonBytes({ m = {} }, self.httpService)
 	local partitions: { Types.Partition } = {}
 	local oversized = {}
-	local bytes = 0
+	local bytes, ticketCount = 0, 0
 	for _, match in matches do
 		local matchBytes = Utils.getJsonBytes(match, self.httpService)
 		local current = partitions[#partitions]
 		if emptyPartitionBytes + matchBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			table.insert(oversized, match)
-		elseif current and bytes + 1 + matchBytes <= Constants.MAX_MEMORY_STORE_VALUE_BYTES then
+		elseif
+			current
+			and bytes + 1 + matchBytes <= Constants.MAX_MEMORY_STORE_VALUE_BYTES
+			and ticketCount + #match.ticketIds <= MAX_TICKETS_PER_PARTITION
+		then
 			table.insert(current.matches, match)
 			bytes += 1 + matchBytes
+			ticketCount += #match.ticketIds
 		else
 			table.insert(partitions, { partitionNumber = #partitions + 1, matches = { match } })
 			bytes = emptyPartitionBytes + matchBytes
+			ticketCount = #match.ticketIds
 		end
 	end
 	return partitions, oversized

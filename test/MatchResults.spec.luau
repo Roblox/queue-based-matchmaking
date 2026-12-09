@@ -75,6 +75,37 @@ describe("MatchResults", function()
 		expect(warnings).toEqual({})
 	end)
 
+	it("caps the tickets in a partition, and gives a match over the cap its own partition", function()
+		local results = newResults({})
+		local matches, expected = {}, {}
+		for index = 1, 120 do
+			local match = newMatch(index, 10)
+			for ticket = 2, 5 do
+				table.insert(match.ticketIds, `ticket-{index}-{ticket}`)
+			end
+			table.insert(matches, match)
+			table.insert(expected, `match-{index}`)
+		end
+		local large = newMatch(121, 10)
+		for index = 1, 500 do
+			table.insert(large.ticketIds, `large-ticket-{index}`)
+		end
+		table.insert(matches, large)
+		table.insert(expected, "match-121")
+		table.sort(expected)
+
+		local written = results:writeAsync(1, 1, matches)
+		for _, partition in written do
+			local ticketCount = 0
+			for _, match in partition.matches do
+				ticketCount += #match.ticketIds
+			end
+			expect(ticketCount <= 500 or #partition.matches == 1).toBe(true)
+		end
+		expect(#written).toBe(3)
+		expect(readBack(results, written)).toEqual(expected)
+	end)
+
 	it("drops a match too big to store, says why, and stores the rest", function()
 		local warnings = {}
 		local results = newResults(warnings)

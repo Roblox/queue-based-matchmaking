@@ -101,7 +101,7 @@ Once a lobby receives a message, it tests its Job ID on the Bloom Filter in the 
 Scalability:
 
 * Devs should keep Match.matchData small to avoid filling the 32KB limit for a partition's HashMap value. A 2v2 game gets ~120 bytes of MatchData before hitting the 32KB limit at 500 tickets. Larger MatchData will require splitting results across more partitions, increasing Memory Store writes
-* In the worst case, each partition will be fetched once per ticket from lobbies (plus some bloom filter false positive reads). By limiting to 200 tickets per partition, we limit how hot a single key can get
+* In the worst case, each partition will be fetched once per ticket from lobbies (plus some bloom filter false positive reads). By limiting to 500 tickets per partition, we limit how hot a single key can get
 * Bloom filter pressure test. Imagine 5k tickets/sec, 120sec avg match time (600k active tickets in pool with each one coming from a different lobby), about a third of notifications have multiple partitions, and a 0.3% false positive rate: There will be 600k \*0.003 * 1.33 \=\> 2.4k extra reads per partition, which is still below the 15k/min rate limit for a single key  
 * Messages received per topic scales with the total number of servers. Assuming only a subset of lobbies have live Tickets, The Leader publish limit will be hit significantly sooner
 
