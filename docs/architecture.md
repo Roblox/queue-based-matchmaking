@@ -10,7 +10,7 @@ For the full public interface, types, and options, see the [API reference](api.m
 
 # Library Architecture
 
-![Architectural overview](./images/architecture.png)
+![Architectural overview](../.github/assets/architecture.png)
 
 Architecture diagram for a Tick with Gather, Match, and Broadcast phases. Omitted: Leader election & lease (`mm_leader`), Leader bootstrapping (`mm_history`), and getMatchAsync support (`mm_match_lookup`)
 
