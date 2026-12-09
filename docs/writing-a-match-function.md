@@ -23,7 +23,7 @@ Use these strategies to keep each run quick and responsive.
 
 `matchFunction` runs on a live game server alongside your gameplay scripts. While `matchFunction` runs without yielding, it blocks other Luau scripts on that server. Even a few milliseconds of continuous work can delay gameplay updates and cause lag for players on that server.
 
-Roblox servers have a 60 FPS [server heartbeat](https://create.roblox.com/docs/performance-optimization/identify#server-compute) cap. To maintain that rate, each frame has to run in ~16.7 ms for the engine, your gameplay scripts, and `matchFunction`. Exceeding 16.7 ms reduces the server's frame rate. If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every 1 to 2 ms. Yielding prevents `matchFunction` from blocking the server from advancing to the next frame:
+Roblox servers have a 60 FPS [server heartbeat](https://create.roblox.com/docs/performance-optimization/identify#server-compute) cap. To maintain that rate, each frame has to run in ~16.7 ms for the engine, your gameplay scripts, and `matchFunction`. Any script (like `matchFunction`) that causes the frame duration to exceed 16.7 ms drops the server's frame rate. If a loop can run continuously for more than a few milliseconds, call `task.wait()` periodically, such as after a fixed number of tickets or every 1 to 2 ms. Yielding prevents `matchFunction` from blocking the server from advancing to the next frame:
 
 ```lua
 local SLICE_SECONDS = 0.002 -- Yield after 2 ms of work.
