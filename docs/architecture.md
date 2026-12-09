@@ -6,50 +6,7 @@ This library exposes a `QueueBasedMatchmaking` module. Developers create a match
 
 The library implements a leader-elected matchmaker, with one leader per pool x `MatchmakingType`. Lobbies will push tickets into Memory Stores, Leaders will synchronize tickets from Memory Stores into a local cache, run the MatchFunction in-memory on the entire pool of tickets, and broadcast results back to Lobbies via Memory Stores \+ Messaging Service. *On paper*, each pool will have a max throughput of \~5k tickets/sec
 
-# Library Interface
-
-The library exposes the following interface
-
-```lua
-type QueueBasedMatchmaking = {
-    registerAsync: (poolName: string, options: MatchmakerOptions) -> Matchmaker, -- Register this lobby for matchmaking on the given pool. Lobbies can call this multiple times to register for multiple pools. Developers should call this on startup for every lobby server to every pool 
-    getMatchAsync: (matchId: string) -> Match, -- Retrieve the Match info for the given MatchId (Ticket IDs, custom MatchData, etc). Typically called by reserved servers on startup
-}
-
-type Matchmaker = {
-    addToPoolAsync: (self: Matchmaker, data: {[string]: any}?) -> Ticket, -- Add a Ticket to the pool with the given developer-defined data
-    removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> boolean, -- Attempts to cancel a ticket. Returns false if ticket was already matched. Returns true if the ticket hasn't been matched, but does not guarantee cancelation will be processed before a match has been found
-    getStats: (self: Matchmaker) -> Stats?, -- Returns cached stats for the current matchmaker - number of tickets, avg wait time, etc
-    unregisterAsync: (self: Matchmaker) -> (), -- Clean up when server is shutting down
-}
-
-type MatchProposal = {
-    tickets: {Ticket}, -- List of tickets that comprise the proposed match
-    matchData: {[string]: any}, -- Developer-defined data for the proposed match
-}
-
-type MatchmakerOptions = {
-    matchFunction: (live: {Ticket}) -> {MatchProposal}, -- The core function to use for matching tickets together. Given all live tickets in the pool, return match proposals from those tickets. Unmatched tickets remain in the pool
-    onMatchFound: ((ticket: Ticket, match: Match) -> ())?, -- Callback whenever a ticket on this server has been matched
-    onTicketFailed: ((ticket: Ticket, reason: "Expired" | "Removed") -> ())?, -- Callback whenever a ticket is no longer attempting to be matched
-    tickIntervalSeconds: number?, -- [default: 2] Frequency the matchmaker runs its loop, in seconds between ticks
-    ticketDurationSeconds: number?, -- [default: 300] Number of seconds a ticket lasts before expiring
-    logLevel: ("Info" | "Warn" | "None")?, -- Logging verbosity
-}
-
-type Ticket = {
-    id: string, -- ID assigned at creation (base64 encoded 8-byte random)
-    createdAtMs: number, -- Unix milliseconds timestamp when this ticket was created
-    durationSeconds: number, -- Ticket TTL
-    data: {[string]: any}, -- Developer-defined data to be used for matchmaking
-}
-
-type Match = {
-    matchId: string, -- A GUID for the match. Can be used as a reserved server teleport destination
-    ticketIds: {string}, -- List of ticketIds that are part of the match
-    matchData: {[string]: any}, -- Developer-defined data for the match
-}
-```
+For the full public interface, types, and options, see the [API reference](api.md).
 
 # Library Architecture
 
@@ -68,6 +25,7 @@ To solve Queue-Based Matchmaking (QBMM) there’s three major problems:
 
 Terminology:
 
+* Pool: an isolated collection of tickets that can be matched together
 * Tick: one loop of matchmaker logic on the leader. By default, once every 2 sec. Each Tick has Gather, Match, and Broadcast steps  
 * Generation: the number of loops that have run on a given leader
 * Era: the number of leader elections that have run
