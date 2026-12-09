@@ -78,7 +78,7 @@ Cancels a waiting ticket that this server added and returns `true`. Before the c
 Returns `false` and does nothing if this server has no waiting ticket with `ticketId`, such as when the ticket already matched, expired, or belongs to another server. If sending the removal fails, `removeFromPoolAsync` throws and the ticket stays in the pool.
 
 > [!NOTE]
-> The leader can process a removal after the ticket already matched. In that case, this server skips `onMatchFound` for that ticket, and the other servers in the match continue without that ticket's players.
+> The library can process a removal after the ticket already matched. In that case, this server skips `onMatchFound` for that ticket, and the other servers in the match continue without that ticket's players.
 
 <a id="getstats"></a>
 
@@ -88,7 +88,7 @@ Returns `false` and does nothing if this server has no waiting ticket with `tick
 matchmaker:getStats(): Stats?
 ```
 
-Returns the pool's immutable [`Stats`](#stats), which the leader refreshes about every 10 seconds. Returns `nil` if this server has not received stats yet.
+Returns the pool's immutable [`Stats`](#stats), refreshed about every 10 seconds. Returns `nil` if this server has not received stats yet.
 
 <a id="unregisterasync"></a>
 
