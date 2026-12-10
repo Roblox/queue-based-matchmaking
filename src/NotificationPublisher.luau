@@ -30,11 +30,11 @@ local Utils = require(script.Parent.Utils)
 local HEARTBEAT_INTERVAL_MS = Constants.LEADER_LEASE_SECONDS / 3 * 1000
 local ARCHIVE_ATTEMPTS = 2
 local ARCHIVE_RETRY_DELAY_SECONDS = 0.5
--- A 6-byte bloom block encodes to 8 base64 characters with no "=" padding and holds 3 keys at 16 bits each.
-local BLOOM_BLOCK_BYTES = 6
-local BLOOM_BLOCK_CHARACTERS = 8
-local BLOOM_KEYS_PER_BLOCK = 3
-local BLOOM_MIN_BLOCKS = 8
+-- Base64 turns every 3 bytes into 4 characters, so a bloom sized in multiples of 3 bytes has no "=" padding.
+local BASE64_GROUP_BYTES = 3
+local BASE64_GROUP_CHARACTERS = 4
+local BLOOM_BITS_PER_KEY = 16
+local BLOOM_MIN_BYTES = 48
 
 local NotificationPublisher = {}
 NotificationPublisher.__index = NotificationPublisher
@@ -96,14 +96,15 @@ type Pair = { partitionNumber: number, key: string }
 
 local function getMaxBloomKeys(self: NotificationPublisher, header: Types.MatchNotification): number
 	local available = Constants.MAX_MESSAGING_SERVICE_MESSAGE_BYTES - Utils.getJsonBytes(header, self.httpService)
-	local maxBlocks = available // BLOOM_BLOCK_CHARACTERS
-	assert(maxBlocks >= BLOOM_MIN_BLOCKS, "notification header leaves no room for the bloom")
-	return maxBlocks * BLOOM_KEYS_PER_BLOCK
+	local maxBytes = available // BASE64_GROUP_CHARACTERS * BASE64_GROUP_BYTES
+	assert(maxBytes >= BLOOM_MIN_BYTES, "notification header leaves no room for the bloom")
+	return maxBytes * 8 // BLOOM_BITS_PER_KEY
 end
 
 local function encodeBloom(self: NotificationPublisher, keys: { string }): string
-	local blockCount = math.max(math.ceil(#keys / BLOOM_KEYS_PER_BLOCK), BLOOM_MIN_BLOCKS)
-	local bits = BloomFilter.build(keys, blockCount * BLOOM_BLOCK_BYTES)
+	local byteCount = math.max(math.ceil(#keys * BLOOM_BITS_PER_KEY / 8), BLOOM_MIN_BYTES)
+	byteCount = math.ceil(byteCount / BASE64_GROUP_BYTES) * BASE64_GROUP_BYTES
+	local bits = BloomFilter.build(keys, byteCount)
 	return buffer.tostring(self.encodingService:Base64Encode(bits))
 end
 

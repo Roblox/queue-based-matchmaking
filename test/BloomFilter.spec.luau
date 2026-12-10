@@ -29,7 +29,7 @@ local expect = JestGlobals.expect
 local it = JestGlobals.it
 
 describe("BloomFilter", function()
-	-- The publisher's density: 3 keys per 6 bytes.
+	-- The publisher's density: 16 bits per key.
 	it("contains every key and few others at full capacity", function()
 		local keys = {}
 		for _ = 1, 200 do
