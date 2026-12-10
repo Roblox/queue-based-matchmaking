@@ -29,13 +29,13 @@ local expect = JestGlobals.expect
 local it = JestGlobals.it
 
 describe("BloomFilter", function()
-	-- The publisher's density: 2 keys per 3 bytes.
+	-- The publisher's density: 16 bits per key.
 	it("contains every key and few others at full capacity", function()
 		local keys = {}
 		for _ = 1, 200 do
 			table.insert(keys, `{HttpService:GenerateGUID(false)}/1`)
 		end
-		local bits = BloomFilter.build(keys, 300)
+		local bits = BloomFilter.build(keys, 400)
 		for _, key in keys do
 			expect(BloomFilter.contains(bits, key)).toBe(true)
 		end
@@ -45,7 +45,7 @@ describe("BloomFilter", function()
 				falsePositives += 1
 			end
 		end
-		expect(falsePositives / 10000).toBeLessThan(0.01)
+		expect(falsePositives / 10000).toBeLessThan(0.002)
 	end)
 
 	-- 48 bytes is the smallest bloom the publisher sends. A key whose probes land on the same bit
