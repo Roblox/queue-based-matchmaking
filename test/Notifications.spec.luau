@@ -62,6 +62,7 @@ local function newLeader(cloud, warnings)
 	local archive = NotificationArchive.new("pool", cloud.MemoryStoreService)
 	local publisher = NotificationPublisher.new(
 		"pool",
+		"leader",
 		archive,
 		cloud.MessagingService,
 		{} :: any,
@@ -192,6 +193,23 @@ describe("Notifications", function()
 		fakes.advance(5)
 
 		expect(received.matchIds).toEqual({ m = 1 })
+	end)
+
+	it("logs the leader's job id once when it hears about a new era", function()
+		local cloud, warnings, infos = fakes.newCloud(), {}, {}
+		newReceiver(cloud, warnings, "a", infos)
+		local leader = newLeader(cloud, warnings)
+
+		leader.publishTick(1, {})
+		leader.publishTick(2, {})
+
+		local logged = {}
+		for _, message in infos do
+			if string.find(message, "is now leader") then
+				table.insert(logged, message)
+			end
+		end
+		expect(logged).toEqual({ "job leader is now leader in era 1" })
 	end)
 
 	describe("messages out of order", function()
@@ -563,6 +581,7 @@ describe("Notifications", function()
 					s = { lobbyCount = 0, ticketCount = 0 },
 					i = 1,
 					r = false,
+					j = "leader",
 				}
 				local topic = NotificationUtils.getHeartbeatTopic("pool")
 				fakes.spawn(cloud.MessagingService.PublishAsync, cloud.MessagingService, topic, heartbeat)

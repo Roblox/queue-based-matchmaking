@@ -117,6 +117,7 @@ export type Heartbeat = {
 	i: number, -- ingestShardCount
 	-- isReleased: the leader stepped down, so another server can take over without waiting out the lease.
 	r: boolean,
+	j: string, -- leaderJobId
 }
 
 export type TicketAdd = {
