@@ -49,6 +49,7 @@ export type Plan = {
 export type NotificationPublisher = typeof(setmetatable(
 	{} :: {
 		poolName: string,
+		jobId: string,
 		lastKeyByShard: { [number]: Types.MessageKey },
 		heartbeatCursors: { Types.ShardCursor },
 		archive: NotificationArchive.NotificationArchive,
@@ -65,6 +66,7 @@ export type NotificationPublisher = typeof(setmetatable(
 
 function NotificationPublisher.new(
 	poolName: string,
+	jobId: string,
 	archive: NotificationArchive.NotificationArchive,
 	messagingService: MessagingService,
 	analyticsService: AnalyticsService,
@@ -76,6 +78,7 @@ function NotificationPublisher.new(
 ): NotificationPublisher
 	return setmetatable({
 		poolName = poolName,
+		jobId = jobId,
 		lastKeyByShard = {},
 		heartbeatCursors = {},
 		archive = archive,
@@ -265,6 +268,7 @@ local function publishHeartbeat(
 		s = stats,
 		i = ingestShardCount,
 		r = isReleased,
+		j = self.jobId,
 	}
 	publish(self, NotificationUtils.getHeartbeatTopic(self.poolName), heartbeat)
 	logStats(self, stats)
