@@ -116,6 +116,7 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		results,
 		NotificationPublisher.new(
 			poolName,
+			jobId,
 			archive,
 			messagingService,
 			services.AnalyticsService,
