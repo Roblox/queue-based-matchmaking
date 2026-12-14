@@ -77,8 +77,7 @@ local function newLeader(cloud, warnings)
 		logger
 	)
 	local leader = {}
-	-- matches is a list of { matchId, lobbyId }, one ticket each. Ticks are 10 seconds apart, so each carries a
-	-- heartbeat.
+	-- matches is a list of { matchId, lobbyId }, one ticket each. Each tick is followed by a heartbeat.
 	function leader.publishTick(gen: number, matches: { { matchId: string, lobbyId: string } })
 		local call = fakes.spawn(function()
 			local ticketById: { [string]: Types.PoolTicket }, tickMatches = {}, {}
@@ -90,9 +89,10 @@ local function newLeader(cloud, warnings)
 			end
 			local partitions = results:writeAsync(ERA, gen, tickMatches)
 			local stats = { lobbyCount = gen, ticketCount = 0 }
-			local plan = publisher:plan(ERA, gen, gen * 10000, stats, partitions, ticketById, 1)
+			local plan = publisher:plan(ERA, gen, partitions, ticketById, 1)
 			publisher:archiveAsync(plan)
 			publisher:publishAsync(plan)
+			publisher:publishHeartbeatAsync(ERA, gen, stats, 1)
 		end)
 		fakes.advance(1)
 		expect(call.ok).toBe(true)

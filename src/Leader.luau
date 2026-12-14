@@ -33,6 +33,8 @@ local Utils = require(script.Parent.Utils)
 local MAX_ELECTION_POLLS_PER_SECOND = 150
 local HISTORY_LOAD_ATTEMPTS = 3
 local HISTORY_LOAD_RETRY_DELAY_SECONDS = 0.5
+local RENEW_INTERVAL_SECONDS = 10
+local HEARTBEAT_INTERVAL_SECONDS = 10
 
 local Leader = {}
 Leader.__index = Leader
@@ -57,6 +59,8 @@ export type Leader = typeof(setmetatable(
 		isClosing: boolean,
 		isBusy: boolean,
 		isLeader: boolean,
+		leaseUntilMs: number,
+		heartbeater: thread?,
 		closeWaiter: thread?,
 		httpService: HttpService,
 		dateTime: typeof(DateTime),
@@ -102,6 +106,8 @@ function Leader.new(
 		isClosing = false,
 		isBusy = false,
 		isLeader = false,
+		leaseUntilMs = 0,
+		heartbeater = nil,
 		closeWaiter = nil,
 	}, Leader)
 end
@@ -188,13 +194,8 @@ local function toMatches(self: Leader, proposals: any, gen: number, nowMs: numbe
 	return matches
 end
 
-local function tryRenewAsync(self: Leader, era: number, gen: number): boolean
-	local ok, renewedEra = pcall(self.election.renewAsync, self.election)
-	if not ok then
-		self.logger:Warn(`failed to renew leadership in era {era}, gen {gen}: {renewedEra}`)
-		return false
-	end
-	return renewedEra == era
+local function holdsLease(self: Leader): boolean
+	return self.dateTime.now().UnixTimestampMillis < self.leaseUntilMs
 end
 
 local function updateStats(self: Leader, matchedTicketIds: { string }, joins: number, nowMs: number)
@@ -226,7 +227,7 @@ local function updateStats(self: Leader, matchedTicketIds: { string }, joins: nu
 	}
 end
 
--- Archives and renews the lease before publishing, so every published notification is recoverable and a
+-- Archives and checks the lease before publishing, so every published notification is recoverable and a
 -- leader that lost its lease never publishes. Returns false if leadership was lost.
 local function tryCommitAsync(
 	self: Leader,
@@ -245,9 +246,9 @@ local function tryCommitAsync(
 	end
 	updateStats(self, matchedTicketIds, joins, tickAtMs)
 	local shardCount = self.ingest:getShardCount()
-	local plan = self.publisher:plan(era, gen, tickAtMs, self.stats, written, self.pool:getTickets(), shardCount)
+	local plan = self.publisher:plan(era, gen, written, self.pool:getTickets(), shardCount)
 	local isArchived = self.publisher:archiveAsync(plan)
-	if not tryRenewAsync(self, era, gen) then
+	if not holdsLease(self) then
 		return false
 	elseif not isArchived then
 		self.logger:Warn(`skipping gen {gen} in era {era} because its notifications weren't archived`)
@@ -309,7 +310,7 @@ local function proposeMatches(self: Leader, gen: number, live: { Types.Ticket })
 end
 
 local function tryTickAsync(self: Leader, era: number, gen: number): boolean
-	if not tryRenewAsync(self, era, gen) then
+	if not holdsLease(self) then
 		return false
 	end
 	local nowMs = self.dateTime.now().UnixTimestampMillis
@@ -322,7 +323,7 @@ local function tryTickAsync(self: Leader, era: number, gen: number): boolean
 	local matches: { Types.Match } = {}
 	if #live > 0 then
 		matches = proposeMatches(self, gen, live)
-		if not tryRenewAsync(self, era, gen) then
+		if not holdsLease(self) then
 			return false
 		end
 	end
@@ -382,19 +383,55 @@ local function waitForAcquireTurnAsync(self: Leader)
 	end
 end
 
+local function runRenewLoopAsync(self: Leader, era: number)
+	while true do
+		task.wait(RENEW_INTERVAL_SECONDS)
+		local startedAtMs = self.dateTime.now().UnixTimestampMillis
+		local ok, renewedEra = pcall(self.election.renewAsync, self.election)
+		if not ok then
+			self.logger:Warn(`failed to renew leadership in era {era}: {renewedEra}`)
+		elseif renewedEra == era then
+			self.leaseUntilMs = startedAtMs + Constants.LEADER_LEASE_SECONDS * 1000
+		else
+			self.leaseUntilMs = 0
+		end
+		if not holdsLease(self) then
+			wake(self)
+			return
+		end
+	end
+end
+
+local function runHeartbeatLoopAsync(self: Leader, era: number)
+	while true do
+		if holdsLease(self) then
+			self.publisher:publishHeartbeatAsync(era, self.gen, self.stats, self.ingest:getShardCount())
+		end
+		task.wait(HEARTBEAT_INTERVAL_SECONDS)
+	end
+end
+
+local function cancel(thread: thread)
+	if coroutine.status(thread) ~= "dead" then
+		task.cancel(thread)
+	end
+end
+
 local function leadAsync(self: Leader, era: number)
 	self.logger:Info(`job {self.election.jobId} became leader in era {era}`)
 	while not self.isClosing do
+		local startedAtMs = self.dateTime.now().UnixTimestampMillis
 		self.gen += 1
 		local ok, isStillLeader = pcall(tryTickAsync, self, era, self.gen)
 		if not ok then
 			self.logger:Warn(`tick {self.gen} failed in era {era}: {isStillLeader}`)
-			isStillLeader = tryRenewAsync(self, era, self.gen)
+			isStillLeader = holdsLease(self)
 		end
 		if not isStillLeader or self.isClosing then
 			return
 		end
-		sleepAsync(self, self.options.tickIntervalSeconds)
+		local elapsedSeconds = (self.dateTime.now().UnixTimestampMillis - startedAtMs) / 1000
+		sleepAsync(self, math.max(self.options.tickIntervalSeconds - elapsedSeconds, 0))
 	end
 end
 
@@ -409,14 +446,14 @@ local function releaseAsync(self: Leader, era: number)
 	end
 end
 
--- Renews after bootstrapping, because loading match history can take a large part of the lease.
 local function leadEraAsync(self: Leader, era: number)
 	if self.isClosing then
 		return
 	end
 	bootstrapAsync(self, era)
-	if not self.isClosing and tryRenewAsync(self, era, 0) then
+	if not self.isClosing and holdsLease(self) then
 		self.isLeader = true
+		self.heartbeater = task.spawn(runHeartbeatLoopAsync, self, era)
 		leadAsync(self, era)
 	end
 end
@@ -429,13 +466,21 @@ local function runAsync(self: Leader)
 		end
 
 		self.isBusy = true
+		local acquireStartedAtMs = self.dateTime.now().UnixTimestampMillis
 		local ok, era = pcall(self.election.tryAcquireAsync, self.election)
 		if not ok then
 			self.logger:Warn(`failed to acquire leadership: {era}`)
 		elseif era then
+			self.leaseUntilMs = acquireStartedAtMs + Constants.LEADER_LEASE_SECONDS * 1000
+			local renewer = task.spawn(runRenewLoopAsync, self, era)
 			local led, err: any = pcall(leadEraAsync, self, era)
 			if not led then
 				self.logger:Warn(`failed to lead era {era}: {err}`)
+			end
+			cancel(renewer)
+			if self.heartbeater then
+				cancel(self.heartbeater)
+				self.heartbeater = nil
 			end
 			releaseAsync(self, era)
 			self.isLeader = false

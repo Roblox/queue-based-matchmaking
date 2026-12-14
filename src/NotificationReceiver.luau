@@ -185,7 +185,7 @@ local function observeHeartbeat(self: NotificationReceiver, heartbeat: Types.Hea
 		self.newestKey = heartbeat.k
 	end
 	local previousKey = self.newestHeartbeatKey
-	local isNewest = isNewer(heartbeat.k, previousKey)
+	local isNewest = previousKey == nil or compareMessageKeys(heartbeat.k, previousKey) >= 0
 	if isNewest then
 		self.newestHeartbeatKey = heartbeat.k
 		if previousKey == nil or heartbeat.k.e > previousKey.e then

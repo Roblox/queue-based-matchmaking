@@ -24,8 +24,7 @@ local Types = require(script.Parent.Types)
 local LOG_LEVELS = { "Info", "Warn", "None" }
 local FUNCTION_OPTIONS = { matchFunction = true, onMatchFound = true, onTicketFailed = true }
 local MAX_BY_NUMBER_OPTION = {
-	-- The leader renews its lease once per tick, so ticks must fit well inside the lease.
-	tickIntervalSeconds = 10,
+	tickIntervalSeconds = 60,
 	ticketDurationSeconds = 2147482,
 }
 local DEFAULT_OPTIONS = {

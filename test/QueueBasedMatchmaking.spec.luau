@@ -49,7 +49,7 @@ describe("registerAsync", function()
 		expect(register("pool", { matchFunction = matchFunction, tickIntervalSeconds = 0 })).toThrow(
 			"tickIntervalSeconds"
 		)
-		expect(register("pool", { matchFunction = matchFunction, tickIntervalSeconds = 11 })).toThrow(
+		expect(register("pool", { matchFunction = matchFunction, tickIntervalSeconds = 61 })).toThrow(
 			"tickIntervalSeconds"
 		)
 		expect(register("pool", { matchFunction = matchFunction, logLevel = "Debug" })).toThrow("logLevel")
