@@ -104,6 +104,15 @@ describe("Ingest", function()
 		end
 	end)
 
+	it("reports an ideal shard count below the shard count when load is low", function()
+		local ingest = newIngest(fakes.newCloud())
+		ingest:reset(4)
+		ingest:drainAsync(1, 0)
+
+		expect(ingest:getIdealShardCount()).toBe(1)
+		expect(ingest:getShardCount()).toBe(4)
+	end)
+
 	it("adds shards under sustained load and still drains events written with the old count", function()
 		local ingest = newIngest(fakes.newCloud())
 		local oldCount = ingest:getShardCount()
