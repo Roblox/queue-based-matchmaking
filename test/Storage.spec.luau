@@ -23,6 +23,7 @@
 
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Constants = require(ReplicatedStorage.QueueBasedMatchmaking.Constants)
 local JestGlobals = require(ReplicatedStorage.DevPackages.JestGlobals)
 local MatchHistory = require(ReplicatedStorage.QueueBasedMatchmaking.MatchHistory)
 local MatchLookup = require(ReplicatedStorage.QueueBasedMatchmaking.MatchLookup)
@@ -61,8 +62,8 @@ describe("MatchHistory", function()
 		local history = newHistory(cloud)
 		local oldCursors = { { s = 1, k = { e = 1, g = 1, n = 1 } } }
 		local newCursors = { { s = 1, k = { e = 1, g = 2, n = 1 } } }
-		history:writeAsync(1, 1, { "a", "b" }, oldCursors, 1, 60)
-		history:writeAsync(1, 2, { "c" }, newCursors, 2, 60)
+		history:writeAsync(1, 1, { "a", "b" }, 60, oldCursors, 1)
+		history:writeAsync(1, 2, { "c" }, 60, newCursors, 2)
 
 		local loaded = newHistory(cloud):loadAsync()
 		table.sort(loaded.ticketIds)
@@ -74,19 +75,67 @@ describe("MatchHistory", function()
 	it("loads the latest expiry of any entry", function()
 		local cloud = fakes.newCloud()
 		local history = newHistory(cloud)
-		history:writeAsync(1, 1, { "a" }, {}, 1, 600)
-		history:writeAsync(1, 2, { "b" }, {}, 1, 60)
+		history:writeAsync(1, 1, { "a" }, 600, {}, 1)
+		history:writeAsync(1, 2, { "b" }, 60, {}, 1)
 
 		expect(newHistory(cloud):loadAsync().untilMs).toBe(inSeconds(600))
 	end)
 
 	it("loads the shard count from a tick that matched nothing", function()
 		local cloud = fakes.newCloud()
-		newHistory(cloud):writeAsync(1, 1, {}, {}, 4, 60)
+		newHistory(cloud):writeAsync(1, 1, {}, 60, {}, 4)
 
 		local loaded = newHistory(cloud):loadAsync()
 		expect(loaded.ticketIds).toEqual({})
 		expect(loaded.ingestShardCount).toBe(4)
+	end)
+
+	it("keeps cursors and the shard count after the matched tickets expire", function()
+		local cloud = fakes.newCloud()
+		local cursors = { { s = 1, k = { e = 1, g = 1, n = 1 } } }
+		newHistory(cloud):writeAsync(1, 1, { "a" }, 5, cursors, 4)
+		fakes.advance(6)
+
+		local loaded = newHistory(cloud):loadAsync()
+		expect(loaded.ticketIds).toEqual({})
+		expect(loaded.cursors).toEqual(cursors)
+		expect(loaded.ingestShardCount).toBe(4)
+	end)
+
+	it("keeps the shard count after the cursors expire, a minute after the notification archive", function()
+		local cloud = fakes.newCloud()
+		local cursors = { { s = 1, k = { e = 1, g = 1, n = 1 } } }
+		newHistory(cloud):writeAsync(1, 1, { "a" }, 600, cursors, 4)
+		fakes.advance(Constants.NOTIFICATION_ARCHIVE_SECONDS)
+		expect(newHistory(cloud):loadAsync().cursors).toEqual(cursors)
+		fakes.advance(60)
+
+		local loaded = newHistory(cloud):loadAsync()
+		expect(loaded.ticketIds).toEqual({ "a" })
+		expect(loaded.cursors).toBeNil()
+		expect(loaded.ingestShardCount).toBe(4)
+	end)
+
+	it("loads the newest shard count, even when it's lower", function()
+		local cloud = fakes.newCloud()
+		local history = newHistory(cloud)
+		history:writeAsync(1, 1, { "a" }, 60, {}, 4)
+		history:writeAsync(1, 2, {}, 60, {}, 2)
+
+		expect(newHistory(cloud):loadAsync().ingestShardCount).toBe(2)
+	end)
+
+	it("rewrites an unchanged shard count before it expires after 10 minutes", function()
+		local cloud = fakes.newCloud()
+		local history = newHistory(cloud)
+		history:writeAsync(1, 1, {}, 60, {}, 4)
+		fakes.advance(6 * 60)
+		history:writeAsync(1, 2, {}, 60, {}, 4)
+		fakes.advance(6 * 60)
+		expect(newHistory(cloud):loadAsync().ingestShardCount).toBe(4)
+
+		fakes.advance(5 * 60)
+		expect(newHistory(cloud):loadAsync().ingestShardCount).toBeNil()
 	end)
 
 	it("loads every ticket id from a tick with thousands of matches", function()
@@ -95,14 +144,14 @@ describe("MatchHistory", function()
 		for index = 1, 2000 do
 			table.insert(ticketIds, HttpService:GenerateGUID(false) .. index)
 		end
-		newHistory(cloud):writeAsync(1, 1, ticketIds, {}, 1, 60)
+		newHistory(cloud):writeAsync(1, 1, ticketIds, 60, {}, 1)
 
 		expect(#newHistory(cloud):loadAsync().ticketIds).toBe(2000)
 	end)
 
 	it("expires entries", function()
 		local cloud = fakes.newCloud()
-		newHistory(cloud):writeAsync(1, 1, { "a" }, {}, 1, 5)
+		newHistory(cloud):writeAsync(1, 1, { "a" }, 5, {}, 1)
 		fakes.advance(6)
 
 		expect(newHistory(cloud):loadAsync().ticketIds).toEqual({})

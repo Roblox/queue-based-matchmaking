@@ -269,7 +269,8 @@ local function tryCommitAsync(
 			self.publisher:publishAsync(plan)
 		end,
 		function()
-			self.history:writeAsync(era, gen, matchedTicketIds, plan.cursors, shardCount, historySeconds)
+			local idealShardCount = self.ingest:getIdealShardCount()
+			self.history:writeAsync(era, gen, matchedTicketIds, historySeconds, plan.cursors, idealShardCount)
 		end,
 	})
 	for _, result in results do

@@ -145,6 +145,10 @@ local function getTargetShardCount(self: Ingest): number
 	return math.ceil(self.totalPerSecond / TARGET_EVENTS_PER_SECOND_PER_SHARD)
 end
 
+function Ingest.getIdealShardCount(self: Ingest): number
+	return math.clamp(getTargetShardCount(self), MIN_SHARD_COUNT, MAX_SHARD_COUNT)
+end
+
 local function rescale(self: Ingest, eventCount: number, nowMs: number)
 	updateLoad(self, eventCount, nowMs)
 	self.shardCount = math.clamp(getTargetShardCount(self), self.shardCount, MAX_SHARD_COUNT)
