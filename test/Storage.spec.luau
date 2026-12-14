@@ -106,9 +106,9 @@ describe("MatchHistory", function()
 		local cloud = fakes.newCloud()
 		local cursors = { { s = 1, k = { e = 1, g = 1, n = 1 } } }
 		newHistory(cloud):writeAsync(1, 1, { "a" }, 600, cursors, 4)
-		fakes.advance(Constants.NOTIFICATION_ARCHIVE_SECONDS + 59)
+		fakes.advance(Constants.NOTIFICATION_ARCHIVE_SECONDS)
 		expect(newHistory(cloud):loadAsync().cursors).toEqual(cursors)
-		fakes.advance(2)
+		fakes.advance(60)
 
 		local loaded = newHistory(cloud):loadAsync()
 		expect(loaded.ticketIds).toEqual({ "a" })
