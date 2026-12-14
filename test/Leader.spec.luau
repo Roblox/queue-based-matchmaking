@@ -113,74 +113,117 @@ describe("Leader proposal checks", function()
 		expect(server.failed).toEqual({})
 	end)
 
-	it("renews the lease before each drain and right after the match function", function()
+	it("renews the lease on its own loop, not in each tick", function()
 		local cloud = fakes.newCloud()
-		-- Records every write to a hash map or sorted map and every ingest read, in order, along with the match
-		-- function's start and end.
-		local events: { string } = {}
-		local instrumented: { [any]: boolean } = {}
-		local getQueue = cloud.MemoryStoreService.GetQueue
-		cloud.MemoryStoreService.GetQueue = function(...)
-			local queue = getQueue(...)
-			if not instrumented[queue] then
-				instrumented[queue] = true
-				local readAsync = queue.ReadAsync
-				queue.ReadAsync = function(...)
-					table.insert(events, "ReadAsync")
-					return readAsync(...)
-				end
-			end
-			return queue
-		end
-		for _, getter in { "GetHashMap", "GetSortedMap" } do
-			local getMap = cloud.MemoryStoreService[getter]
-			cloud.MemoryStoreService[getter] = function(service, name: string)
-				local map = getMap(service, name)
-				if not instrumented[map] then
-					instrumented[map] = true
-					for _, method in { "SetAsync", "UpdateAsync" } do
-						local original = map[method]
-						map[method] = function(...)
-							table.insert(events, `{method} {name}`)
-							return original(...)
-						end
-					end
-				end
-				return map
-			end
-		end
 		local server = fakes.newServer(cloud, "a")
-		local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
-		-- How much lease was left when each call started.
-		local leaseLeftMs = {}
 		server.register(function()
-			table.insert(events, "match function start")
-			table.insert(leaseLeftMs, election:GetAsync("state").d - os.clock() * 1000)
-			task.wait(5)
-			table.insert(events, "match function end")
 			return {}
 		end)
 		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
-		fakes.advance(1)
+		fakes.advance(10)
+		expect(server.matchmaker.leader.isLeader).toBe(true)
+
+		local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
+		local updateAsync = election.UpdateAsync
+		local updates = 0
+		election.UpdateAsync = function(...)
+			updates += 1
+			return updateAsync(...)
+		end
 		fakes.advance(30)
 
-		expect(#leaseLeftMs).toBeGreaterThanOrEqual(2)
-		for _, left in leaseLeftMs do
-			expect(left).toBeGreaterThan((Constants.LEADER_LEASE_SECONDS - 1) * 1000)
-		end
-		local lastRenewIndex = 0
-		local lastReadIndex = 0
-		for index, event in events do
-			if event == "UpdateAsync mm_leader_pool_Default" then
-				lastRenewIndex = index
-			elseif event == "ReadAsync" then
-				lastReadIndex = index
-			elseif event == "match function start" then
-				expect(lastRenewIndex).toBeGreaterThan(0)
-				expect(lastRenewIndex).toBeLessThan(lastReadIndex)
-			elseif event == "match function end" then
-				expect(events[index + 1]).toBe("UpdateAsync mm_leader_pool_Default")
+		expect(updates).toBeGreaterThanOrEqual(2)
+		expect(updates).toBeLessThanOrEqual(5)
+		expect(server.matchmaker.leader.isLeader).toBe(true)
+	end)
+
+	it("stops ticking and heartbeating soon after another server takes the lease", function()
+		local cloud = fakes.newCloud()
+		local server = fakes.newServer(cloud, "a")
+		local ticks = 0
+		server.register(function()
+			ticks += 1
+			return {}
+		end)
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+		fakes.advance(10)
+		expect(server.matchmaker.leader.isLeader).toBe(true)
+
+		local heartbeats = 0
+		local publishAsync = cloud.MessagingService.PublishAsync
+		cloud.MessagingService.PublishAsync = function(service, topic: string, message)
+			if string.find(topic, "mm_heartbeats_", 1, true) then
+				heartbeats += 1
 			end
+			return publishAsync(service, topic, message)
+		end
+		local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
+		local state = election:GetAsync("state")
+		state.e += 1
+		state.i = "other"
+		state.c = "other"
+		state.d = os.clock() * 1000 + 600 * 1000
+		election:SetAsync("state", state, 600)
+		fakes.advance(15)
+
+		expect(server.matchmaker.leader.isLeader).toBe(false)
+		local ticksBefore, heartbeatsBefore = ticks, heartbeats
+		fakes.advance(30)
+		expect(ticks).toBe(ticksBefore)
+		expect(heartbeats).toBe(heartbeatsBefore)
+	end)
+
+	it(
+		"keeps the lease, and keeps followers hearing from it, through a match function that outlasts the lease",
+		function()
+			local cloud = fakes.newCloud()
+			local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+			local isSlow = true
+			local function slowOnce(live)
+				if isSlow and #live == 2 then
+					isSlow = false
+					task.wait(Constants.LEADER_LEASE_SECONDS + 15)
+				end
+				return fakes.pairUp(live)
+			end
+			a.register(slowOnce)
+			b.register(slowOnce)
+			-- Only servers holding tickets run for leader, so a leads.
+			fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, {})
+			fakes.advance(10)
+			fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, {})
+
+			local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
+			local leastLeaseLeftMs = math.huge
+			local longestSilenceMs = 0
+			for _ = 1, 600 do
+				fakes.advance(0.1)
+				local nowMs = os.clock() * 1000
+				leastLeaseLeftMs = math.min(leastLeaseLeftMs, election:GetAsync("state").d - nowMs)
+				longestSilenceMs = math.max(longestSilenceMs, nowMs - b.matchmaker.leader.lastLeaderSeenAtMs)
+			end
+
+			expect(leastLeaseLeftMs).toBeGreaterThan(0)
+			expect(longestSilenceMs).toBeLessThan((Constants.LEADER_LEASE_SECONDS - 5) * 1000)
+			expect(a.matchmaker.leader.isLeader).toBe(true)
+			expect(election:GetAsync("state").e).toBe(1)
+			expect(#a.found).toBe(1)
+			expect(#b.found).toBe(1)
+		end
+	)
+
+	it("starts ticks tickIntervalSeconds apart, however long a tick takes", function()
+		local startedAt = {}
+		serverWithTickets(function()
+			table.insert(startedAt, os.clock())
+			task.wait(1)
+			return {}
+		end, 1)
+		fakes.advance(20)
+
+		expect(#startedAt).toBeGreaterThanOrEqual(3)
+		for index = 2, #startedAt do
+			expect(startedAt[index] - startedAt[index - 1]).toBeCloseTo(2, 0)
 		end
 	end)
 

@@ -184,7 +184,8 @@ local function observeHeartbeat(self: NotificationReceiver, heartbeat: Types.Hea
 	if isNewer(heartbeat.k, self.newestKey) then
 		self.newestKey = heartbeat.k
 	end
-	local isNewest = isNewer(heartbeat.k, self.newestHeartbeatKey)
+	local newestHeartbeatKey = self.newestHeartbeatKey
+	local isNewest = newestHeartbeatKey == nil or compareMessageKeys(heartbeat.k, newestHeartbeatKey) >= 0
 	if isNewest then
 		self.newestHeartbeatKey = heartbeat.k
 		-- Frozen because getStats returns it and the leader reads it.

@@ -27,7 +27,6 @@ local Services = require(script.Parent.Services)
 local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
-local HEARTBEAT_INTERVAL_MS = Constants.LEADER_LEASE_SECONDS / 3 * 1000
 local ARCHIVE_ATTEMPTS = 2
 local ARCHIVE_RETRY_DELAY_SECONDS = 0.5
 -- Base64 turns every 3 bytes into 4 characters, so a bloom sized in multiples of 3 bytes has no "=" padding.
@@ -42,8 +41,6 @@ NotificationPublisher.__index = NotificationPublisher
 export type Plan = {
 	era: number,
 	gen: number,
-	tickAtMs: number,
-	stats: Types.Stats,
 	ingestShardCount: number,
 	messagesByShard: { [number]: { Types.MatchNotification } },
 	cursors: { Types.ShardCursor },
@@ -53,7 +50,7 @@ export type NotificationPublisher = typeof(setmetatable(
 	{} :: {
 		poolName: string,
 		lastKeyByShard: { [number]: Types.MessageKey },
-		lastHeartbeatAtMs: number?,
+		heartbeatCursors: { Types.ShardCursor },
 		archive: NotificationArchive.NotificationArchive,
 		messagingService: MessagingService,
 		analyticsService: AnalyticsService,
@@ -80,7 +77,7 @@ function NotificationPublisher.new(
 	return setmetatable({
 		poolName = poolName,
 		lastKeyByShard = {},
-		lastHeartbeatAtMs = nil,
+		heartbeatCursors = {},
 		archive = archive,
 		messagingService = messagingService,
 		analyticsService = analyticsService,
@@ -145,8 +142,6 @@ function NotificationPublisher.plan(
 	self: NotificationPublisher,
 	era: number,
 	gen: number,
-	tickAtMs: number,
-	stats: Types.Stats,
 	partitions: { Types.Partition },
 	ticketById: { [string]: Types.PoolTicket },
 	ingestShardCount: number
@@ -154,8 +149,6 @@ function NotificationPublisher.plan(
 	local plan: Plan = {
 		era = era,
 		gen = gen,
-		tickAtMs = tickAtMs,
-		stats = stats,
 		ingestShardCount = ingestShardCount,
 		messagesByShard = {},
 		cursors = {},
@@ -259,29 +252,37 @@ end
 
 local function publishHeartbeat(
 	self: NotificationPublisher,
-	plan: Plan,
+	era: number,
+	gen: number,
+	stats: Types.Stats,
+	ingestShardCount: number,
 	isReleased: boolean,
 	cursors: { Types.ShardCursor }
 )
 	local heartbeat: Types.Heartbeat = {
-		k = { e = plan.era, g = plan.gen, n = 0 },
+		k = { e = era, g = gen, n = 0 },
 		c = cursors,
-		s = plan.stats,
-		i = plan.ingestShardCount,
+		s = stats,
+		i = ingestShardCount,
 		r = isReleased,
 	}
 	publish(self, NotificationUtils.getHeartbeatTopic(self.poolName), heartbeat)
-	logStats(self, plan.stats)
-	self.lastHeartbeatAtMs = plan.tickAtMs
+	logStats(self, stats)
 end
 
-local function isHeartbeatDue(self: NotificationPublisher, plan: Plan): boolean
-	local lastAtMs = self.lastHeartbeatAtMs
-	return lastAtMs == nil or plan.tickAtMs - lastAtMs >= HEARTBEAT_INTERVAL_MS
+function NotificationPublisher.publishHeartbeatAsync(
+	self: NotificationPublisher,
+	era: number,
+	gen: number,
+	stats: Types.Stats,
+	ingestShardCount: number
+)
+	publishHeartbeat(self, era, gen, stats, ingestShardCount, false, self.heartbeatCursors)
 end
 
 function NotificationPublisher.publishAsync(self: NotificationPublisher, plan: Plan)
-	local previousCursors = getCursors(self)
+	-- Last tick's cursors, so receivers don't start recovering this tick's messages while they're in flight.
+	self.heartbeatCursors = getCursors(self)
 	for _, cursor in plan.cursors do
 		self.lastKeyByShard[cursor.s] = cursor.k
 	end
@@ -294,12 +295,6 @@ function NotificationPublisher.publishAsync(self: NotificationPublisher, plan: P
 			end
 		end)
 	end
-	if isHeartbeatDue(self, plan) then
-		table.insert(tasks, function()
-			-- Last tick's cursors, so receivers don't start recovering this tick's messages while they're in flight.
-			publishHeartbeat(self, plan, false, previousCursors)
-		end)
-	end
 	Utils.runAllAsync(tasks)
 end
 
@@ -310,22 +305,13 @@ function NotificationPublisher.publishReleaseAsync(
 	stats: Types.Stats,
 	ingestShardCount: number
 )
-	local plan: Plan = {
-		era = era,
-		gen = gen,
-		tickAtMs = self.dateTime.now().UnixTimestampMillis,
-		stats = stats,
-		ingestShardCount = ingestShardCount,
-		messagesByShard = {},
-		cursors = {},
-	}
-	publishHeartbeat(self, plan, true, getCursors(self))
+	publishHeartbeat(self, era, gen, stats, ingestShardCount, true, getCursors(self))
 end
 
 -- Continues from the previous leader's keys, so receivers can follow previousKey across leaders.
 function NotificationPublisher.restoreCursors(self: NotificationPublisher, cursors: { Types.ShardCursor })
 	table.clear(self.lastKeyByShard)
-	self.lastHeartbeatAtMs = nil
+	self.heartbeatCursors = cursors
 	for _, cursor in cursors do
 		self.lastKeyByShard[cursor.s] = cursor.k
 	end

@@ -227,7 +227,7 @@ describe("Matchmaker across servers", function()
 
 		-- Only servers holding tickets run for leader, so a leads.
 		addTicket(a)
-		fakes.advance(15)
+		fakes.advance(25)
 
 		local valueByEventName = {}
 		for _, event in a.analyticsEvents do
