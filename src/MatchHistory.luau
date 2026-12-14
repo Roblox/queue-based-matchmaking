@@ -29,6 +29,8 @@ local MAX_HISTORY_PAGES = 10
 local SHARD_COUNT_SECONDS = 10 * 60
 local SHARD_COUNT_REFRESH_SECONDS = SHARD_COUNT_SECONDS / 2
 local CURSORS_SECONDS = Constants.NOTIFICATION_ARCHIVE_SECONDS + 60
+local CURSORS_KEY = "cursors"
+local SHARD_COUNT_KEY = "shardCount"
 
 -- Zero-padded so keys sort by era, then gen.
 local function getEntryKey(era: number, gen: number, entryNumber: number): string
@@ -54,7 +56,6 @@ export type History = {
 
 export type MatchHistory = typeof(setmetatable(
 	{} :: {
-		poolName: string,
 		map: MemoryStoreSortedMap,
 		cursorsMap: MemoryStoreHashMap,
 		shardCountMap: MemoryStoreHashMap,
@@ -75,10 +76,9 @@ function MatchHistory.new(
 	logger: Services.Logger
 ): MatchHistory
 	return setmetatable({
-		poolName = poolName,
 		map = memoryStoreService:GetSortedMap(`mm_history_matched_tickets_{poolName}`),
-		cursorsMap = memoryStoreService:GetHashMap("mm_history_cursors"),
-		shardCountMap = memoryStoreService:GetHashMap("mm_history_shard_count"),
+		cursorsMap = memoryStoreService:GetHashMap(`mm_history_cursors_{poolName}`),
+		shardCountMap = memoryStoreService:GetHashMap(`mm_history_shard_count_{poolName}`),
 		lastIngestShardCount = nil,
 		shardCountWrittenAtMs = 0,
 		httpService = httpService,
@@ -124,7 +124,7 @@ function MatchHistory.writeAsync(
 	-- Cursors only move when something matched.
 	if #ticketIds > 0 and #cursors > 0 then
 		table.insert(tasks, function()
-			self.cursorsMap:SetAsync(self.poolName, cursors, CURSORS_SECONDS)
+			self.cursorsMap:SetAsync(CURSORS_KEY, cursors, CURSORS_SECONDS)
 		end)
 	end
 	if
@@ -132,7 +132,7 @@ function MatchHistory.writeAsync(
 		or nowMs - self.shardCountWrittenAtMs >= SHARD_COUNT_REFRESH_SECONDS * 1000
 	then
 		table.insert(tasks, function()
-			self.shardCountMap:SetAsync(self.poolName, ingestShardCount, SHARD_COUNT_SECONDS)
+			self.shardCountMap:SetAsync(SHARD_COUNT_KEY, ingestShardCount, SHARD_COUNT_SECONDS)
 			self.lastIngestShardCount = ingestShardCount
 			self.shardCountWrittenAtMs = nowMs
 		end)
@@ -167,8 +167,8 @@ function MatchHistory.loadAsync(self: MatchHistory): History
 	return {
 		ticketIds = ticketIds,
 		untilMs = untilMs,
-		cursors = self.cursorsMap:GetAsync(self.poolName),
-		ingestShardCount = self.shardCountMap:GetAsync(self.poolName),
+		cursors = self.cursorsMap:GetAsync(CURSORS_KEY),
+		ingestShardCount = self.shardCountMap:GetAsync(SHARD_COUNT_KEY),
 	}
 end
 
