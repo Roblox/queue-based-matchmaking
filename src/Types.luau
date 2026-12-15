@@ -70,6 +70,7 @@ export type Stats = {
 	lobbyCount: number,
 	ticketCount: number,
 	ticketsEnqueuedPerSecond: number?,
+	averageMatchWaitSeconds: number?,
 }
 
 export type Matchmaker = {
@@ -113,7 +114,7 @@ export type Heartbeat = {
 	k: MessageKey, -- key
 	c: { ShardCursor }, -- cursors
 	-- stats: only heartbeats carry stats, so match messages have more room for the bloom.
-	s: Stats,
+	s: Stats?,
 	i: number, -- ingestShardCount
 	-- isReleased: the leader stepped down, so another server can take over without waiting out the lease.
 	r: boolean,

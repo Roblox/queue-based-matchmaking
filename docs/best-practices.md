@@ -62,9 +62,9 @@ end
 
 Pool [`Stats`](api.md#stats) refresh about every 10 seconds. Use them in these ways:
 
-- **Show live pool state.** Call [`matchmaker:getStats()`](api.md#getstats) on any registered server to read waiting ticket counts, active lobby counts, and the enqueue rate for lobby UI or debugging.
-- **Track built-in Creator Analytics events.** When at least one player is on the server running matchmaking, the module logs `MatchmakingLobbyCount`, `MatchmakingTicketCount`, and `MatchmakingTicketsPerSecond` to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) with `CustomField01` set to `Pool - <poolName>_<MatchmakingType>`.
-- **Log custom metrics.** To track extra values such as match wait times or metrics from `matchFunction`, log them directly to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) from `matchFunction` or your callbacks.
+- **Show live pool state.** Call [`matchmaker:getStats()`](api.md#getstats) on any registered server to read waiting ticket counts, active lobby counts, the enqueue rate, and the average match wait for lobby UI or debugging.
+- **Track built-in Creator Analytics events.** When at least one player is on the server running matchmaking, the module logs `MatchmakingLobbyCount`, `MatchmakingTicketCount`, `MatchmakingTicketsPerSecond`, and `MatchmakingAverageMatchWaitSeconds` to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) with `CustomField01` set to `Pool - <poolName>_<MatchmakingType>`.
+- **Log custom metrics.** To track extra values such as match quality or metrics from `matchFunction`, log them directly to [Creator Analytics](https://create.roblox.com/docs/production/analytics/custom-events) from `matchFunction` or your callbacks.
 
 ## Player disconnects and teleports
 

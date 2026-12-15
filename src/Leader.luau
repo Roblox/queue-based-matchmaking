@@ -35,6 +35,8 @@ local HISTORY_LOAD_ATTEMPTS = 3
 local HISTORY_LOAD_RETRY_DELAY_SECONDS = 0.5
 local RENEW_INTERVAL_SECONDS = 10
 local HEARTBEAT_INTERVAL_SECONDS = 10
+local STATS_WARM_UP_SECONDS = 20
+local STATS_WINDOW_SECONDS = 60
 
 local Leader = {}
 Leader.__index = Leader
@@ -50,8 +52,10 @@ export type Leader = typeof(setmetatable(
 		history: MatchHistory.MatchHistory,
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
-		stats: Types.Stats,
-		lastTickAtMs: number?,
+		stats: Types.Stats?,
+		heardStats: Types.Stats?,
+		recentTicks: { { atMs: number, joins: number, matchWaitMs: number, matchedTicketCount: number } },
+		eraStartedAtMs: number,
 		sleeper: thread?,
 		sleepTimer: thread?,
 		ledEra: number?,
@@ -93,12 +97,10 @@ function Leader.new(
 		logger = logger,
 		isEligible = false,
 		lastLeaderSeenAtMs = nil,
-		stats = {
-			lobbyCount = 0,
-			ticketCount = 0,
-			ticketsEnqueuedPerSecond = nil,
-		},
-		lastTickAtMs = nil,
+		stats = nil,
+		heardStats = nil,
+		recentTicks = {},
+		eraStartedAtMs = 0,
 		sleeper = nil,
 		sleepTimer = nil,
 		ledEra = nil,
@@ -128,7 +130,9 @@ local function bootstrapAsync(self: Leader, era: number)
 	self.publisher:restoreCursors(history.cursors or {})
 	self.ledEra = era
 	self.gen = 0
-	self.lastTickAtMs = nil
+	self.eraStartedAtMs = self.dateTime.now().UnixTimestampMillis
+	self.stats = nil
+	self.recentTicks = {}
 end
 
 local function validateProposal(
@@ -198,10 +202,12 @@ local function holdsLease(self: Leader): boolean
 	return self.dateTime.now().UnixTimestampMillis < self.leaseUntilMs
 end
 
-local function updateStats(self: Leader, matchedTicketIds: { string }, joins: number, nowMs: number)
+local function updateStats(self: Leader, matchedTickets: { Types.Ticket }, joins: number, nowMs: number)
 	local isMatched = {}
-	for _, ticketId in matchedTicketIds do
-		isMatched[ticketId] = true
+	local matchedWaitMs = 0
+	for _, ticket in matchedTickets do
+		isMatched[ticket.id] = true
+		matchedWaitMs += math.max(nowMs - ticket.createdAtMs, 0)
 	end
 	local ticketCount = 0
 	local lobbyCount = 0
@@ -216,13 +222,30 @@ local function updateStats(self: Leader, matchedTicketIds: { string }, joins: nu
 			lobbyCount += 1
 		end
 	end
-	local lastTickAtMs = self.lastTickAtMs
-	self.lastTickAtMs = nowMs
+	local recentTicks = self.recentTicks
+	table.insert(
+		recentTicks,
+		{ atMs = nowMs, joins = joins, matchWaitMs = matchedWaitMs, matchedTicketCount = #matchedTickets }
+	)
+	while nowMs - recentTicks[1].atMs >= STATS_WINDOW_SECONDS * 1000 do
+		table.remove(recentTicks, 1)
+	end
+	local recentJoins, recentMatchWaitMs, recentMatchedTicketCount = 0, 0, 0
+	for _, tick in recentTicks do
+		recentJoins += tick.joins
+		recentMatchWaitMs += tick.matchWaitMs
+		recentMatchedTicketCount += tick.matchedTicketCount
+	end
+	local eraSeconds = (nowMs - self.eraStartedAtMs) / 1000
+	if eraSeconds < STATS_WARM_UP_SECONDS then
+		return
+	end
 	self.stats = {
 		lobbyCount = lobbyCount,
 		ticketCount = ticketCount,
-		ticketsEnqueuedPerSecond = if lastTickAtMs and nowMs > lastTickAtMs
-			then joins / ((nowMs - lastTickAtMs) / 1000)
+		ticketsEnqueuedPerSecond = recentJoins / math.min(eraSeconds, STATS_WINDOW_SECONDS),
+		averageMatchWaitSeconds = if recentMatchedTicketCount > 0
+			then recentMatchWaitMs / recentMatchedTicketCount / 1000
 			else nil,
 	}
 end
@@ -238,30 +261,33 @@ local function tryCommitAsync(
 	tickAtMs: number
 ): boolean
 	local written = self.results:writeAsync(era, gen, matches)
-	local matchedTicketIds = {}
+	local matchedTicketIds, matchedTickets = {}, {}
 	for _, partition in written do
 		for _, match in partition.matches do
-			table.move(match.ticketIds, 1, #match.ticketIds, #matchedTicketIds + 1, matchedTicketIds)
+			for _, ticketId in match.ticketIds do
+				table.insert(matchedTicketIds, ticketId)
+				-- validateProposal only accepts tickets in the pool.
+				table.insert(matchedTickets, (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket)
+			end
 		end
 	end
-	updateStats(self, matchedTicketIds, joins, tickAtMs)
 	local shardCount = self.ingest:getShardCount()
 	local plan = self.publisher:plan(era, gen, written, self.pool:getTickets(), shardCount)
 	local isArchived = self.publisher:archiveAsync(plan)
 	if not holdsLease(self) then
 		return false
-	elseif not isArchived then
+	end
+	updateStats(self, if isArchived then matchedTickets else {}, joins, tickAtMs)
+	if not isArchived then
 		self.logger:Warn(`skipping gen {gen} in era {era} because its notifications weren't archived`)
 		return true
 	end
 
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	local historySeconds = math.ceil(self.options.ticketDurationSeconds)
-	for _, ticketId in matchedTicketIds do
-		-- validateProposal only accepts tickets in the pool.
-		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
+	for _, ticket in matchedTickets do
 		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
-		self.pool:remove(ticketId, expiresAtMs)
+		self.pool:remove(ticket.id, expiresAtMs)
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
 	end
 	local results = Utils.runAllAsync({
@@ -373,7 +399,9 @@ local function waitForAcquireTurnAsync(self: Leader)
 			sleepAsync(self, remaining)
 			continue
 		end
-		local jitter = math.random() * self.stats.lobbyCount / MAX_ELECTION_POLLS_PER_SECOND
+		local heardStats = self.heardStats
+		local lobbyCount = if heardStats then heardStats.lobbyCount else 0
+		local jitter = math.random() * lobbyCount / MAX_ELECTION_POLLS_PER_SECOND
 		if jitter > 0 then
 			sleepAsync(self, jitter)
 		end
@@ -522,10 +550,10 @@ function Leader.observeMatchNotification(self: Leader)
 end
 
 function Leader.observeHeartbeat(self: Leader, heartbeat: Types.Heartbeat)
+	self.heardStats = heartbeat.s or self.heardStats
 	if self.isLeader then
 		return
 	end
-	self.stats = heartbeat.s
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	if heartbeat.r then
 		self.lastLeaderSeenAtMs = nowMs - Constants.LEADER_LEASE_SECONDS * 1000
