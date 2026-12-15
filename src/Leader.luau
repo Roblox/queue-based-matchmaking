@@ -35,7 +35,7 @@ local HISTORY_LOAD_ATTEMPTS = 3
 local HISTORY_LOAD_RETRY_DELAY_SECONDS = 0.5
 local RENEW_INTERVAL_SECONDS = 10
 local HEARTBEAT_INTERVAL_SECONDS = 10
-local STATS_WARM_UP_SECONDS = 10
+local STATS_WARM_UP_SECONDS = 20
 local MATCH_WAIT_SMOOTHING_SECONDS = 30
 
 local Leader = {}
@@ -53,7 +53,7 @@ export type Leader = typeof(setmetatable(
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
 		stats: Types.Stats,
-		averageMatchWaitSeconds: number?,
+		heardStats: Types.Stats?,
 		lastMatchAtMs: number,
 		eraStartedAtMs: number,
 		lastTickAtMs: number?,
@@ -98,13 +98,8 @@ function Leader.new(
 		logger = logger,
 		isEligible = false,
 		lastLeaderSeenAtMs = nil,
-		stats = {
-			lobbyCount = 0,
-			ticketCount = 0,
-			ticketsEnqueuedPerSecond = nil,
-			averageMatchWaitSeconds = nil,
-		},
-		averageMatchWaitSeconds = nil,
+		stats = { lobbyCount = 0, ticketCount = 0 },
+		heardStats = nil,
 		lastMatchAtMs = 0,
 		eraStartedAtMs = 0,
 		lastTickAtMs = nil,
@@ -139,7 +134,7 @@ local function bootstrapAsync(self: Leader, era: number)
 	self.gen = 0
 	self.lastTickAtMs = nil
 	self.eraStartedAtMs = self.dateTime.now().UnixTimestampMillis
-	self.averageMatchWaitSeconds = self.stats.averageMatchWaitSeconds
+	self.stats = self.heardStats or { lobbyCount = 0, ticketCount = 0 }
 	self.lastMatchAtMs = self.eraStartedAtMs
 end
 
@@ -210,10 +205,12 @@ local function holdsLease(self: Leader): boolean
 	return self.dateTime.now().UnixTimestampMillis < self.leaseUntilMs
 end
 
-local function updateStats(self: Leader, matchedTicketIds: { string }, joins: number, nowMs: number)
+local function updateStats(self: Leader, matchedTickets: { Types.Ticket }, joins: number, nowMs: number)
 	local isMatched = {}
-	for _, ticketId in matchedTicketIds do
-		isMatched[ticketId] = true
+	local matchedWaitMs = 0
+	for _, ticket in matchedTickets do
+		isMatched[ticket.id] = true
+		matchedWaitMs += math.max(nowMs - ticket.createdAtMs, 0)
 	end
 	local ticketCount = 0
 	local lobbyCount = 0
@@ -230,7 +227,19 @@ local function updateStats(self: Leader, matchedTicketIds: { string }, joins: nu
 	end
 	local lastTickAtMs = self.lastTickAtMs
 	self.lastTickAtMs = nowMs
+	local averageMatchWaitSeconds = self.stats.averageMatchWaitSeconds
+	if #matchedTickets > 0 then
+		local waitSeconds = matchedWaitMs / #matchedTickets / 1000
+		local weight = 1 - math.exp((self.lastMatchAtMs - nowMs) / (MATCH_WAIT_SMOOTHING_SECONDS * 1000))
+		averageMatchWaitSeconds = if averageMatchWaitSeconds
+			then averageMatchWaitSeconds + (waitSeconds - averageMatchWaitSeconds) * weight
+			else waitSeconds
+		self.lastMatchAtMs = nowMs
+	end
 	if nowMs - self.eraStartedAtMs < STATS_WARM_UP_SECONDS * 1000 then
+		local stats = table.clone(self.stats)
+		stats.averageMatchWaitSeconds = averageMatchWaitSeconds
+		self.stats = stats
 		return
 	end
 	self.stats = {
@@ -239,7 +248,7 @@ local function updateStats(self: Leader, matchedTicketIds: { string }, joins: nu
 		ticketsEnqueuedPerSecond = if lastTickAtMs and nowMs > lastTickAtMs
 			then joins / ((nowMs - lastTickAtMs) / 1000)
 			else nil,
-		averageMatchWaitSeconds = self.averageMatchWaitSeconds,
+		averageMatchWaitSeconds = averageMatchWaitSeconds,
 	}
 end
 
@@ -254,40 +263,34 @@ local function tryCommitAsync(
 	tickAtMs: number
 ): boolean
 	local written = self.results:writeAsync(era, gen, matches)
-	local matchedTicketIds = {}
+	local matchedTicketIds, matchedTickets = {}, {}
 	for _, partition in written do
 		for _, match in partition.matches do
-			table.move(match.ticketIds, 1, #match.ticketIds, #matchedTicketIds + 1, matchedTicketIds)
+			for _, ticketId in match.ticketIds do
+				table.insert(matchedTicketIds, ticketId)
+				-- validateProposal only accepts tickets in the pool.
+				table.insert(matchedTickets, (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket)
+			end
 		end
 	end
-	updateStats(self, matchedTicketIds, joins, tickAtMs)
 	local shardCount = self.ingest:getShardCount()
 	local plan = self.publisher:plan(era, gen, written, self.pool:getTickets(), shardCount)
 	local isArchived = self.publisher:archiveAsync(plan)
 	if not holdsLease(self) then
 		return false
-	elseif not isArchived then
+	end
+	updateStats(self, if isArchived then matchedTickets else {}, joins, tickAtMs)
+	if not isArchived then
 		self.logger:Warn(`skipping gen {gen} in era {era} because its notifications weren't archived`)
 		return true
 	end
 
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	local historySeconds = math.ceil(self.options.ticketDurationSeconds)
-	local matchedWaitMs = 0
-	for _, ticketId in matchedTicketIds do
-		-- validateProposal only accepts tickets in the pool.
-		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
-		matchedWaitMs += math.max(nowMs - ticket.createdAtMs, 0)
+	for _, ticket in matchedTickets do
 		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
-		self.pool:remove(ticketId, expiresAtMs)
+		self.pool:remove(ticket.id, expiresAtMs)
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
-	end
-	if #matchedTicketIds > 0 then
-		local waitSeconds = matchedWaitMs / #matchedTicketIds / 1000
-		local average = self.averageMatchWaitSeconds
-		local weight = 1 - math.exp((self.lastMatchAtMs - nowMs) / (MATCH_WAIT_SMOOTHING_SECONDS * 1000))
-		self.averageMatchWaitSeconds = if average then average + (waitSeconds - average) * weight else waitSeconds
-		self.lastMatchAtMs = nowMs
 	end
 	local results = Utils.runAllAsync({
 		function()
@@ -398,7 +401,9 @@ local function waitForAcquireTurnAsync(self: Leader)
 			sleepAsync(self, remaining)
 			continue
 		end
-		local jitter = math.random() * self.stats.lobbyCount / MAX_ELECTION_POLLS_PER_SECOND
+		local heardStats = self.heardStats
+		local lobbyCount = if heardStats then heardStats.lobbyCount else 0
+		local jitter = math.random() * lobbyCount / MAX_ELECTION_POLLS_PER_SECOND
 		if jitter > 0 then
 			sleepAsync(self, jitter)
 		end
@@ -547,10 +552,10 @@ function Leader.observeMatchNotification(self: Leader)
 end
 
 function Leader.observeHeartbeat(self: Leader, heartbeat: Types.Heartbeat)
+	self.heardStats = heartbeat.s
 	if self.isLeader then
 		return
 	end
-	self.stats = heartbeat.s
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	if heartbeat.r then
 		self.lastLeaderSeenAtMs = nowMs - Constants.LEADER_LEASE_SECONDS * 1000

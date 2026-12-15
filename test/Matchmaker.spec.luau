@@ -278,7 +278,7 @@ describe("Matchmaker across servers", function()
 		expect(b.matchmaker.leader.isLeader or c.matchmaker.leader.isLeader).toBe(true)
 		expect(lowestTicketCount).toBe(3)
 
-		fakes.advance(25)
+		fakes.advance(45)
 		for _, server in { b, c } do
 			expect(server.matchmaker:getStats().ticketCount).toBe(2)
 			expect(server.matchmaker:getStats().lobbyCount).toBe(2)
@@ -292,7 +292,7 @@ describe("Matchmaker across servers", function()
 		addTicket(a)
 		addTicket(a)
 		local averageMatchWaitSeconds = nil
-		for _ = 1, 40 do
+		for _ = 1, 60 do
 			fakes.advance(1)
 			local stats = a.matchmaker:getStats()
 			averageMatchWaitSeconds = averageMatchWaitSeconds or (stats and stats.averageMatchWaitSeconds)
