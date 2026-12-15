@@ -53,35 +53,19 @@ Put every value the matcher needs into `ticket.data` when you call `addToPoolAsy
 
 The input to the `matchFunction` is an unordered array of every waiting ticket. There are many cases, such as skill-based matchmaking, which need the tickets to be sorted in a specific way. Sorting all of `live` from scratch on every `matchFunction` run is inefficient.
 
-Instead, you can maintain an index outside `matchFunction` and update it incrementally from the input instead of rebuilding it from scratch on every run. However, `matchFunction` can move to a different server at any time as servers start and stop. You shoud make sure you can rebuild your indexes on any server given the list of tickets.
-
-On each run, `live` holds only the tickets still waiting. Insert only tickets missing from your index, drop any indexed ticket missing from `live`, and match directly from the sorted array:
+Instead, you can maintain an index outside `matchFunction` and update it from `added` and `removed`, which hold the tickets added to and removed from the pool since this server's previous tick, including matched tickets.
 
 ```lua
 -- Cached across runs.
-local indexed: { [string]: boolean } = {}
 local sorted = {}
 
-local function matchFunction(live)
-	local seen: { [string]: boolean } = {}
-	for _, ticket in live do
-		seen[ticket.id] = true
-		if not indexed[ticket.id] then
-			indexed[ticket.id] = true
-			insertByRating(sorted, ticket) -- Insert in sorted order by ticket.data.rating.
-		end
+local function matchFunction(live, added, removed)
+	for _, ticket in removed do
+		removeByRating(sorted, ticket) -- Remove by ticket.data.rating.
 	end
-
-	-- Any ticket missing from live has matched, expired, or been removed.
-	local nextSorted = {}
-	for _, ticket in sorted do
-		if seen[ticket.id] then
-			table.insert(nextSorted, ticket)
-		else
-			indexed[ticket.id] = nil
-		end
+	for _, ticket in added do
+		insertByRating(sorted, ticket) -- Insert in sorted order by ticket.data.rating.
 	end
-	sorted = nextSorted
 
 	-- Match directly from sorted.
 	return buildProposals(sorted)

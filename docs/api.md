@@ -160,14 +160,16 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 <a id="matchfunction"></a>
 
 <details>
- <summary><code><b>MatchFunction</b></code> <code>(live: { Ticket }) -&gt; { MatchProposal }</code></summary>
+ <summary><code><b>MatchFunction</b></code> <code>(live: { Ticket }, added: { Ticket }, removed: { Ticket }) -&gt; { MatchProposal }</code></summary>
  <br>
 
 > ```luau
-> type MatchFunction = (live: { Ticket }) -> { MatchProposal }
+> type MatchFunction = (live: { Ticket }, added: { Ticket }, removed: { Ticket }) -> { MatchProposal }
 > ```
 >
-> The module calls `matchFunction` every `tickIntervalSeconds` when at least one ticket waits in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order. Return an array of [`MatchProposal`](#matchproposal) tables.
+> The module calls `matchFunction` every `tickIntervalSeconds`. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order. Return an array of [`MatchProposal`](#matchproposal) tables.
+>
+> `added` and `removed` hold the tickets added to and removed from the pool since this server's previous tick, including matched tickets.
 >
 > After `matchFunction` returns on each tick:
 >

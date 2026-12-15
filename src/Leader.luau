@@ -45,6 +45,9 @@ export type Leader = typeof(setmetatable(
 		ingest: Ingest.Ingest,
 		election: LeaderElection.LeaderElection,
 		pool: Pool.Pool,
+		ticketsAddedSinceLastTick: { Types.Ticket },
+		ticketsRemovedSinceLastTick: { Types.Ticket },
+		positionInTicketsAddedSinceLastTick: { [Types.Ticket]: number },
 		results: MatchResults.MatchResults,
 		publisher: NotificationPublisher.NotificationPublisher,
 		history: MatchHistory.MatchHistory,
@@ -85,6 +88,9 @@ function Leader.new(
 		ingest = ingest,
 		election = election,
 		pool = Pool.new(),
+		ticketsAddedSinceLastTick = {},
+		ticketsRemovedSinceLastTick = {},
+		positionInTicketsAddedSinceLastTick = {},
 		results = results,
 		publisher = publisher,
 		history = history,
@@ -112,6 +118,25 @@ function Leader.new(
 	}, Leader)
 end
 
+local function trackTicketAdd(self: Leader, ticket: Types.Ticket)
+	table.insert(self.ticketsAddedSinceLastTick, ticket)
+	self.positionInTicketsAddedSinceLastTick[ticket] = #self.ticketsAddedSinceLastTick
+end
+
+local function trackTicketRemove(self: Leader, ticket: Types.Ticket)
+	local index = self.positionInTicketsAddedSinceLastTick[ticket]
+	if not index then
+		table.insert(self.ticketsRemovedSinceLastTick, ticket)
+		return
+	end
+	local added = self.ticketsAddedSinceLastTick
+	local last = added[#added]
+	added[index] = last
+	self.positionInTicketsAddedSinceLastTick[last] = index
+	added[#added] = nil
+	self.positionInTicketsAddedSinceLastTick[ticket] = nil
+end
+
 -- Starts an era from match history, so tickets the previous leader matched aren't matched again.
 local function bootstrapAsync(self: Leader, era: number)
 	if era == self.ledEra then
@@ -120,6 +145,9 @@ local function bootstrapAsync(self: Leader, era: number)
 	local history = Utils.retryWithBackoffAsync(function()
 		return self.history:loadAsync()
 	end, HISTORY_LOAD_ATTEMPTS, HISTORY_LOAD_RETRY_DELAY_SECONDS)
+	for _, poolTicket in self.pool:getTickets() do
+		trackTicketRemove(self, poolTicket.ticket)
+	end
 	self.pool = Pool.new()
 	self.ingest:reset(history.ingestShardCount)
 	for _, ticketId in history.ticketIds do
@@ -262,6 +290,7 @@ local function tryCommitAsync(
 		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
 		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
 		self.pool:remove(ticketId, expiresAtMs)
+		trackTicketRemove(self, ticket)
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
 	end
 	local results = Utils.runAllAsync({
@@ -287,21 +316,35 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 		if event.t == "TicketAdd" then
 			if self.pool:add({ ticket = event.a, lobbyId = event.o }, nowMs) == "Added" then
 				joins += 1
+				trackTicketAdd(self, event.a)
 			end
 		elseif event.t == "TicketAddBatch" then
 			for _, ticket in event.a do
-				self.pool:add({ ticket = ticket, lobbyId = event.o }, nowMs)
+				if self.pool:add({ ticket = ticket, lobbyId = event.o }, nowMs) == "Added" then
+					trackTicketAdd(self, ticket)
+				end
 			end
 		else
-			self.pool:remove(event.r, event.e)
+			local poolTicket = self.pool:remove(event.r, event.e)
+			if poolTicket then
+				trackTicketRemove(self, poolTicket.ticket)
+			end
 		end
 	end
-	self.pool:expireTickets(nowMs)
+	for _, poolTicket in self.pool:expireTickets(nowMs) do
+		trackTicketRemove(self, poolTicket.ticket)
+	end
 	return joins
 end
 
-local function proposeMatches(self: Leader, gen: number, live: { Types.Ticket }): { Types.Match }
-	local ok, proposals = pcall(self.options.matchFunction, live)
+local function proposeMatches(
+	self: Leader,
+	gen: number,
+	live: { Types.Ticket },
+	added: { Types.Ticket },
+	removed: { Types.Ticket }
+): { Types.Match }
+	local ok, proposals = pcall(self.options.matchFunction, live, added, removed)
 	if not ok then
 		self.logger:Warn(`matchFunction errored: {proposals}`)
 		return {}
@@ -320,12 +363,13 @@ local function tryTickAsync(self: Leader, era: number, gen: number): boolean
 	for _, poolTicket in self.pool:getTickets() do
 		table.insert(live, poolTicket.ticket)
 	end
-	local matches: { Types.Match } = {}
-	if #live > 0 then
-		matches = proposeMatches(self, gen, live)
-		if not holdsLease(self) then
-			return false
-		end
+	local added, removed = self.ticketsAddedSinceLastTick, self.ticketsRemovedSinceLastTick
+	self.ticketsAddedSinceLastTick = {}
+	self.ticketsRemovedSinceLastTick = {}
+	self.positionInTicketsAddedSinceLastTick = {}
+	local matches = proposeMatches(self, gen, live, added, removed)
+	if not holdsLease(self) then
+		return false
 	end
 	self.logger:Info(`tick {gen}: {#live} live, {#matches} matches`)
 	return tryCommitAsync(self, era, gen, matches, joins, nowMs)
