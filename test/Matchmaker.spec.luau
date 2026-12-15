@@ -252,4 +252,55 @@ describe("Matchmaker across servers", function()
 		expect(a.analyticsEvents).toEqual({})
 		expect(a.warnings).toEqual({})
 	end)
+
+	it("keeps the last leader's stats until a new leader's pool has filled", function()
+		local cloud = fakes.newCloud()
+		local a, b, c = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b"), fakes.newServer(cloud, "c")
+		a.register(never)
+		b.register(never)
+		c.register(never)
+
+		addTicket(a)
+		fakes.advance(10)
+		addTicket(b)
+		addTicket(c)
+		fakes.advance(30)
+		expect(c.matchmaker:getStats().ticketCount).toBe(3)
+		expect(c.matchmaker:getStats().lobbyCount).toBe(3)
+
+		a.shutdown()
+		local lowestTicketCount = math.huge
+		for _ = 1, 100 do
+			fakes.advance(0.1)
+			lowestTicketCount =
+				math.min(lowestTicketCount, b.matchmaker:getStats().ticketCount, c.matchmaker:getStats().ticketCount)
+		end
+		expect(b.matchmaker.leader.isLeader or c.matchmaker.leader.isLeader).toBe(true)
+		expect(lowestTicketCount).toBe(3)
+
+		fakes.advance(25)
+		for _, server in { b, c } do
+			expect(server.matchmaker:getStats().ticketCount).toBe(2)
+			expect(server.matchmaker:getStats().lobbyCount).toBe(2)
+		end
+	end)
+
+	it("reports how long matched tickets waited", function()
+		local a = fakes.newServer(fakes.newCloud(), "a")
+		a.register(fakes.pairUp)
+
+		addTicket(a)
+		addTicket(a)
+		local averageMatchWaitSeconds = nil
+		for _ = 1, 40 do
+			fakes.advance(1)
+			local stats = a.matchmaker:getStats()
+			averageMatchWaitSeconds = averageMatchWaitSeconds or (stats and stats.averageMatchWaitSeconds)
+		end
+
+		expect(#a.found).toBe(2)
+		expect(averageMatchWaitSeconds).toBeGreaterThan(4)
+		expect(averageMatchWaitSeconds).toBeLessThan(12)
+		expect(a.matchmaker:getStats().averageMatchWaitSeconds).toBe(averageMatchWaitSeconds)
+	end)
 end)

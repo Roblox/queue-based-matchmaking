@@ -35,6 +35,8 @@ local HISTORY_LOAD_ATTEMPTS = 3
 local HISTORY_LOAD_RETRY_DELAY_SECONDS = 0.5
 local RENEW_INTERVAL_SECONDS = 10
 local HEARTBEAT_INTERVAL_SECONDS = 10
+local STATS_WARM_UP_SECONDS = 10
+local MATCH_WAIT_SMOOTHING_SECONDS = 30
 
 local Leader = {}
 Leader.__index = Leader
@@ -51,6 +53,9 @@ export type Leader = typeof(setmetatable(
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
 		stats: Types.Stats,
+		averageMatchWaitSeconds: number?,
+		lastMatchAtMs: number,
+		eraStartedAtMs: number,
 		lastTickAtMs: number?,
 		sleeper: thread?,
 		sleepTimer: thread?,
@@ -97,7 +102,11 @@ function Leader.new(
 			lobbyCount = 0,
 			ticketCount = 0,
 			ticketsEnqueuedPerSecond = nil,
+			averageMatchWaitSeconds = nil,
 		},
+		averageMatchWaitSeconds = nil,
+		lastMatchAtMs = 0,
+		eraStartedAtMs = 0,
 		lastTickAtMs = nil,
 		sleeper = nil,
 		sleepTimer = nil,
@@ -129,6 +138,9 @@ local function bootstrapAsync(self: Leader, era: number)
 	self.ledEra = era
 	self.gen = 0
 	self.lastTickAtMs = nil
+	self.eraStartedAtMs = self.dateTime.now().UnixTimestampMillis
+	self.averageMatchWaitSeconds = self.stats.averageMatchWaitSeconds
+	self.lastMatchAtMs = self.eraStartedAtMs
 end
 
 local function validateProposal(
@@ -218,12 +230,16 @@ local function updateStats(self: Leader, matchedTicketIds: { string }, joins: nu
 	end
 	local lastTickAtMs = self.lastTickAtMs
 	self.lastTickAtMs = nowMs
+	if nowMs - self.eraStartedAtMs < STATS_WARM_UP_SECONDS * 1000 then
+		return
+	end
 	self.stats = {
 		lobbyCount = lobbyCount,
 		ticketCount = ticketCount,
 		ticketsEnqueuedPerSecond = if lastTickAtMs and nowMs > lastTickAtMs
 			then joins / ((nowMs - lastTickAtMs) / 1000)
 			else nil,
+		averageMatchWaitSeconds = self.averageMatchWaitSeconds,
 	}
 end
 
@@ -257,12 +273,21 @@ local function tryCommitAsync(
 
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	local historySeconds = math.ceil(self.options.ticketDurationSeconds)
+	local matchedWaitMs = 0
 	for _, ticketId in matchedTicketIds do
 		-- validateProposal only accepts tickets in the pool.
 		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
+		matchedWaitMs += math.max(nowMs - ticket.createdAtMs, 0)
 		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
 		self.pool:remove(ticketId, expiresAtMs)
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
+	end
+	if #matchedTicketIds > 0 then
+		local waitSeconds = matchedWaitMs / #matchedTicketIds / 1000
+		local average = self.averageMatchWaitSeconds
+		local weight = 1 - math.exp((self.lastMatchAtMs - nowMs) / (MATCH_WAIT_SMOOTHING_SECONDS * 1000))
+		self.averageMatchWaitSeconds = if average then average + (waitSeconds - average) * weight else waitSeconds
+		self.lastMatchAtMs = nowMs
 	end
 	local results = Utils.runAllAsync({
 		function()

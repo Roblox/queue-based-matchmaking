@@ -70,6 +70,7 @@ export type Stats = {
 	lobbyCount: number,
 	ticketCount: number,
 	ticketsEnqueuedPerSecond: number?,
+	averageMatchWaitSeconds: number?,
 }
 
 export type Matchmaker = {

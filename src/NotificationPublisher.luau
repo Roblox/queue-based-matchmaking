@@ -240,6 +240,9 @@ local function logStats(self: NotificationPublisher, stats: Types.Stats)
 	if stats.ticketsEnqueuedPerSecond then
 		valueByEventName.MatchmakingTicketsPerSecond = stats.ticketsEnqueuedPerSecond
 	end
+	if stats.averageMatchWaitSeconds then
+		valueByEventName.MatchmakingAverageMatchWaitSeconds = stats.averageMatchWaitSeconds
+	end
 	local fields = {
 		[Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = `Pool - {self.poolName}`,
 	}
