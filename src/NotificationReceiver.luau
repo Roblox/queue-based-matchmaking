@@ -191,8 +191,10 @@ local function observeHeartbeat(self: NotificationReceiver, heartbeat: Types.Hea
 		if previousKey == nil or heartbeat.k.e > previousKey.e then
 			self.logger:Info(`job {heartbeat.j} is now leader in era {heartbeat.k.e}`)
 		end
-		-- Frozen because getStats returns it and the leader reads it.
-		self.stats = Utils.deepFreeze(heartbeat.s)
+		if heartbeat.s then
+			-- Frozen because getStats returns it and the leader reads it.
+			self.stats = Utils.deepFreeze(heartbeat.s)
+		end
 	end
 	self.listener.onHeartbeat(heartbeat, isNewest)
 end

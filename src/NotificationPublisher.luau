@@ -260,7 +260,7 @@ local function publishHeartbeat(
 	self: NotificationPublisher,
 	era: number,
 	gen: number,
-	stats: Types.Stats,
+	stats: Types.Stats?,
 	ingestShardCount: number,
 	isReleased: boolean,
 	cursors: { Types.ShardCursor }
@@ -274,14 +274,16 @@ local function publishHeartbeat(
 		j = self.jobId,
 	}
 	publish(self, NotificationUtils.getHeartbeatTopic(self.poolName), heartbeat)
-	logStats(self, stats)
+	if stats then
+		logStats(self, stats)
+	end
 end
 
 function NotificationPublisher.publishHeartbeatAsync(
 	self: NotificationPublisher,
 	era: number,
 	gen: number,
-	stats: Types.Stats,
+	stats: Types.Stats?,
 	ingestShardCount: number
 )
 	publishHeartbeat(self, era, gen, stats, ingestShardCount, false, self.heartbeatCursors)
@@ -309,7 +311,7 @@ function NotificationPublisher.publishReleaseAsync(
 	self: NotificationPublisher,
 	era: number,
 	gen: number,
-	stats: Types.Stats,
+	stats: Types.Stats?,
 	ingestShardCount: number
 )
 	publishHeartbeat(self, era, gen, stats, ingestShardCount, true, getCursors(self))

@@ -78,7 +78,7 @@ local function newLeader(cloud, warnings)
 	)
 	local leader = {}
 	-- matches is a list of { matchId, lobbyId }, one ticket each. Each tick is followed by a heartbeat.
-	function leader.publishTick(gen: number, matches: { { matchId: string, lobbyId: string } })
+	function leader.publishTick(gen: number, matches: { { matchId: string, lobbyId: string } }, hasStats: boolean?)
 		local call = fakes.spawn(function()
 			local ticketById: { [string]: Types.PoolTicket }, tickMatches = {}, {}
 			for _, match in matches do
@@ -88,7 +88,7 @@ local function newLeader(cloud, warnings)
 				table.insert(tickMatches, { matchId = match.matchId, ticketIds = { ticketId }, matchData = {} })
 			end
 			local partitions = results:writeAsync(ERA, gen, tickMatches)
-			local stats = { lobbyCount = gen, ticketCount = 0 }
+			local stats = if hasStats == false then nil else { lobbyCount = gen, ticketCount = 0 }
 			local plan = publisher:plan(ERA, gen, partitions, ticketById, 1)
 			publisher:archiveAsync(plan)
 			publisher:publishAsync(plan)
@@ -253,6 +253,18 @@ describe("Notifications", function()
 			fakes.advance(20)
 
 			expect((receiver:getStats() :: Types.Stats).lobbyCount).toBe(2)
+		end)
+
+		it("keeps its stats when a newer heartbeat has none", function()
+			local cloud, warnings = fakes.newCloud(), {}
+			local _, receiver = newReceiver(cloud, warnings, "a")
+			local leader = newLeader(cloud, warnings)
+
+			leader.publishTick(1, {})
+			leader.publishTick(2, {}, false)
+			fakes.advance(5)
+
+			expect((receiver:getStats() :: Types.Stats).lobbyCount).toBe(1)
 		end)
 	end)
 

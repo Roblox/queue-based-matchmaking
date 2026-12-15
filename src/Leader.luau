@@ -52,8 +52,9 @@ export type Leader = typeof(setmetatable(
 		history: MatchHistory.MatchHistory,
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
-		stats: Types.Stats,
+		stats: Types.Stats?,
 		heardStats: Types.Stats?,
+		averageMatchWaitSeconds: number?,
 		lastMatchAtMs: number,
 		eraStartedAtMs: number,
 		lastTickAtMs: number?,
@@ -98,8 +99,9 @@ function Leader.new(
 		logger = logger,
 		isEligible = false,
 		lastLeaderSeenAtMs = nil,
-		stats = { lobbyCount = 0, ticketCount = 0 },
+		stats = nil,
 		heardStats = nil,
+		averageMatchWaitSeconds = nil,
 		lastMatchAtMs = 0,
 		eraStartedAtMs = 0,
 		lastTickAtMs = nil,
@@ -134,7 +136,8 @@ local function bootstrapAsync(self: Leader, era: number)
 	self.gen = 0
 	self.lastTickAtMs = nil
 	self.eraStartedAtMs = self.dateTime.now().UnixTimestampMillis
-	self.stats = self.heardStats or { lobbyCount = 0, ticketCount = 0 }
+	self.stats = nil
+	self.averageMatchWaitSeconds = if self.heardStats then self.heardStats.averageMatchWaitSeconds else nil
 	self.lastMatchAtMs = self.eraStartedAtMs
 end
 
@@ -227,19 +230,14 @@ local function updateStats(self: Leader, matchedTickets: { Types.Ticket }, joins
 	end
 	local lastTickAtMs = self.lastTickAtMs
 	self.lastTickAtMs = nowMs
-	local averageMatchWaitSeconds = self.stats.averageMatchWaitSeconds
 	if #matchedTickets > 0 then
 		local waitSeconds = matchedWaitMs / #matchedTickets / 1000
+		local average = self.averageMatchWaitSeconds
 		local weight = 1 - math.exp((self.lastMatchAtMs - nowMs) / (MATCH_WAIT_SMOOTHING_SECONDS * 1000))
-		averageMatchWaitSeconds = if averageMatchWaitSeconds
-			then averageMatchWaitSeconds + (waitSeconds - averageMatchWaitSeconds) * weight
-			else waitSeconds
+		self.averageMatchWaitSeconds = if average then average + (waitSeconds - average) * weight else waitSeconds
 		self.lastMatchAtMs = nowMs
 	end
 	if nowMs - self.eraStartedAtMs < STATS_WARM_UP_SECONDS * 1000 then
-		local stats = table.clone(self.stats)
-		stats.averageMatchWaitSeconds = averageMatchWaitSeconds
-		self.stats = stats
 		return
 	end
 	self.stats = {
@@ -248,7 +246,7 @@ local function updateStats(self: Leader, matchedTickets: { Types.Ticket }, joins
 		ticketsEnqueuedPerSecond = if lastTickAtMs and nowMs > lastTickAtMs
 			then joins / ((nowMs - lastTickAtMs) / 1000)
 			else nil,
-		averageMatchWaitSeconds = averageMatchWaitSeconds,
+		averageMatchWaitSeconds = self.averageMatchWaitSeconds,
 	}
 end
 
@@ -552,7 +550,7 @@ function Leader.observeMatchNotification(self: Leader)
 end
 
 function Leader.observeHeartbeat(self: Leader, heartbeat: Types.Heartbeat)
-	self.heardStats = heartbeat.s
+	self.heardStats = heartbeat.s or self.heardStats
 	if self.isLeader then
 		return
 	end
