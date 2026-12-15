@@ -227,6 +227,43 @@ describe("Leader proposal checks", function()
 		end
 	end)
 
+	it("passes the tickets added and removed since the previous call", function()
+		local index: { [any]: boolean } = {}
+		local mismatches, removedCount = 0, 0
+		local proposed = false
+		local server = serverWithTickets(function(live, added, removed)
+			for _, ticket in removed do
+				index[ticket] = nil
+				removedCount += 1
+			end
+			for _, ticket in added do
+				index[ticket] = true
+			end
+			local indexedCount = 0
+			for _ in index do
+				indexedCount += 1
+			end
+			for _, ticket in live do
+				if not index[ticket] then
+					mismatches += 1
+				end
+			end
+			if indexedCount ~= #live then
+				mismatches += 1
+			end
+			if proposed or #live < 2 then
+				return {}
+			end
+			proposed = true
+			return { { tickets = { live[1], live[2] }, matchData = {} } }
+		end, 3)
+		fakes.advance(15)
+
+		expect(#server.found).toBe(2)
+		expect(removedCount).toBe(2)
+		expect(mismatches).toBe(0)
+	end)
+
 	it("drops a ticket that expired while the match function ran", function()
 		local server = serverWithTickets(function(live)
 			if #live < 2 then

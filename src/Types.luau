@@ -42,7 +42,7 @@ export type Match = {
 	matchData: { [string]: any },
 }
 
-export type MatchFunction = (live: { Ticket }) -> { MatchProposal }
+export type MatchFunction = (live: { Ticket }, added: { Ticket }, removed: { Ticket }) -> { MatchProposal }
 
 export type FailureReason = "Expired" | "Removed"
 
