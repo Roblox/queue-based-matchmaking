@@ -280,8 +280,8 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > type Stats = {
 > 	lobbyCount: number, -- Number of servers with waiting tickets.
 > 	ticketCount: number, -- Number of waiting tickets.
-> 	ticketsEnqueuedPerSecond: number?, -- Rate of tickets enqueued per second.
-> 	averageMatchWaitSeconds: number?, -- Moving average of the number of seconds it took for tickets to match.
+> 	ticketsEnqueuedPerSecond: number?, -- Tickets enqueued per second over the last 60 seconds.
+> 	averageMatchWaitSeconds: number?, -- Average number of seconds waited for tickets matched in the last 60 seconds.
 > }
 > ```
 >

@@ -285,7 +285,7 @@ describe("Matchmaker across servers", function()
 		end
 	end)
 
-	it("reports how long matched tickets waited", function()
+	it("reports the average wait of tickets matched in the last minute", function()
 		local a = fakes.newServer(fakes.newCloud(), "a")
 		a.register(fakes.pairUp)
 
@@ -301,6 +301,8 @@ describe("Matchmaker across servers", function()
 		expect(#a.found).toBe(2)
 		expect(averageMatchWaitSeconds).toBeGreaterThan(4)
 		expect(averageMatchWaitSeconds).toBeLessThan(12)
-		expect(a.matchmaker:getStats().averageMatchWaitSeconds).toBe(averageMatchWaitSeconds)
+
+		fakes.advance(80)
+		expect(a.matchmaker:getStats().averageMatchWaitSeconds).toBeNil()
 	end)
 end)

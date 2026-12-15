@@ -36,7 +36,7 @@ local HISTORY_LOAD_RETRY_DELAY_SECONDS = 0.5
 local RENEW_INTERVAL_SECONDS = 10
 local HEARTBEAT_INTERVAL_SECONDS = 10
 local STATS_WARM_UP_SECONDS = 20
-local MATCH_WAIT_SMOOTHING_SECONDS = 30
+local STATS_WINDOW_SECONDS = 60
 
 local Leader = {}
 Leader.__index = Leader
@@ -54,10 +54,8 @@ export type Leader = typeof(setmetatable(
 		lastLeaderSeenAtMs: number?,
 		stats: Types.Stats?,
 		heardStats: Types.Stats?,
-		averageMatchWaitSeconds: number?,
-		lastMatchAtMs: number,
+		recentTicks: { { atMs: number, joins: number, matchWaitMs: number, matchedTicketCount: number } },
 		eraStartedAtMs: number,
-		lastTickAtMs: number?,
 		sleeper: thread?,
 		sleepTimer: thread?,
 		ledEra: number?,
@@ -101,10 +99,8 @@ function Leader.new(
 		lastLeaderSeenAtMs = nil,
 		stats = nil,
 		heardStats = nil,
-		averageMatchWaitSeconds = nil,
-		lastMatchAtMs = 0,
+		recentTicks = {},
 		eraStartedAtMs = 0,
-		lastTickAtMs = nil,
 		sleeper = nil,
 		sleepTimer = nil,
 		ledEra = nil,
@@ -134,11 +130,9 @@ local function bootstrapAsync(self: Leader, era: number)
 	self.publisher:restoreCursors(history.cursors or {})
 	self.ledEra = era
 	self.gen = 0
-	self.lastTickAtMs = nil
 	self.eraStartedAtMs = self.dateTime.now().UnixTimestampMillis
 	self.stats = nil
-	self.averageMatchWaitSeconds = if self.heardStats then self.heardStats.averageMatchWaitSeconds else nil
-	self.lastMatchAtMs = self.eraStartedAtMs
+	self.recentTicks = {}
 end
 
 local function validateProposal(
@@ -228,25 +222,31 @@ local function updateStats(self: Leader, matchedTickets: { Types.Ticket }, joins
 			lobbyCount += 1
 		end
 	end
-	local lastTickAtMs = self.lastTickAtMs
-	self.lastTickAtMs = nowMs
-	if #matchedTickets > 0 then
-		local waitSeconds = matchedWaitMs / #matchedTickets / 1000
-		local average = self.averageMatchWaitSeconds
-		local weight = 1 - math.exp((self.lastMatchAtMs - nowMs) / (MATCH_WAIT_SMOOTHING_SECONDS * 1000))
-		self.averageMatchWaitSeconds = if average then average + (waitSeconds - average) * weight else waitSeconds
-		self.lastMatchAtMs = nowMs
+	local recentTicks = self.recentTicks
+	table.insert(
+		recentTicks,
+		{ atMs = nowMs, joins = joins, matchWaitMs = matchedWaitMs, matchedTicketCount = #matchedTickets }
+	)
+	while nowMs - recentTicks[1].atMs >= STATS_WINDOW_SECONDS * 1000 do
+		table.remove(recentTicks, 1)
 	end
-	if nowMs - self.eraStartedAtMs < STATS_WARM_UP_SECONDS * 1000 then
+	local recentJoins, recentMatchWaitMs, recentMatchedTicketCount = 0, 0, 0
+	for _, tick in recentTicks do
+		recentJoins += tick.joins
+		recentMatchWaitMs += tick.matchWaitMs
+		recentMatchedTicketCount += tick.matchedTicketCount
+	end
+	local eraSeconds = (nowMs - self.eraStartedAtMs) / 1000
+	if eraSeconds < STATS_WARM_UP_SECONDS then
 		return
 	end
 	self.stats = {
 		lobbyCount = lobbyCount,
 		ticketCount = ticketCount,
-		ticketsEnqueuedPerSecond = if lastTickAtMs and nowMs > lastTickAtMs
-			then joins / ((nowMs - lastTickAtMs) / 1000)
+		ticketsEnqueuedPerSecond = recentJoins / math.min(eraSeconds, STATS_WINDOW_SECONDS),
+		averageMatchWaitSeconds = if recentMatchedTicketCount > 0
+			then recentMatchWaitMs / recentMatchedTicketCount / 1000
 			else nil,
-		averageMatchWaitSeconds = self.averageMatchWaitSeconds,
 	}
 end
 
