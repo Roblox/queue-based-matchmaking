@@ -144,7 +144,6 @@ export type IngestEvent = TicketAdd | TicketAddBatch | TicketRemoval
 
 -- A chunk of a tick's matches that fits in one MemoryStore value.
 export type Partition = {
-	partitionNumber: number,
 	matches: { Match },
 }
 

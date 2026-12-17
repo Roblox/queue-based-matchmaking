@@ -79,7 +79,7 @@ local function partitionMatches(self: MatchResults, matches: { Types.Match }): (
 			bytes += 1 + matchBytes
 			ticketCount += #match.ticketIds
 		else
-			table.insert(partitions, { partitionNumber = #partitions + 1, matches = { match } })
+			table.insert(partitions, { matches = { match } })
 			bytes = emptyPartitionBytes + matchBytes
 			ticketCount = #match.ticketIds
 		end
@@ -87,45 +87,50 @@ local function partitionMatches(self: MatchResults, matches: { Types.Match }): (
 	return partitions, oversized
 end
 
-local function writePartitionAsync(self: MatchResults, era: number, gen: number, partition: Types.Partition)
+local function writePartitionAsync(
+	self: MatchResults,
+	era: number,
+	gen: number,
+	partitionNumber: number,
+	partition: Types.Partition
+)
 	-- m: matches
 	getResultMap(self, era, gen):SetAsync(
-		tostring(partition.partitionNumber),
+		tostring(partitionNumber),
 		{ m = partition.matches },
 		Constants.MATCH_RESULTS_SECONDS
 	)
 end
 
--- Returns only the partitions that were written. Tickets in the other matches stay in the pool.
+-- Returns the partitions that were written, by partition number. Tickets in the other matches stay in the pool.
 function MatchResults.writeAsync(
 	self: MatchResults,
 	era: number,
 	gen: number,
 	matches: { Types.Match }
-): { Types.Partition }
+): { [number]: Types.Partition }
 	local partitions, oversized = partitionMatches(self, matches)
 	for _, match in oversized do
 		self.logger:Warn(`dropping match {match.matchId}: it doesn't fit in one 32KB partition`)
 	end
 	local tasks = {}
-	for _, partition in partitions do
+	for partitionNumber, partition in partitions do
 		table.insert(tasks, function()
-			writePartitionAsync(self, era, gen, partition)
+			writePartitionAsync(self, era, gen, partitionNumber, partition)
 		end)
 	end
-	local written = {}
-	for index, result in Utils.runAllAsync(tasks) do
-		local partition = partitions[index]
+	local written: { [number]: Types.Partition } = {}
+	local writtenCount = 0
+	for partitionNumber, result in Utils.runAllAsync(tasks) do
 		if result.ok then
-			table.insert(written, partition)
+			written[partitionNumber] = partitions[partitionNumber]
+			writtenCount += 1
 		else
-			self.logger:Warn(
-				`failed to write partition {partition.partitionNumber} for era {era}, gen {gen}: {result.result}`
-			)
+			self.logger:Warn(`failed to write partition {partitionNumber} for era {era}, gen {gen}: {result.result}`)
 		end
 	end
 	if #partitions > 0 then
-		self.logger:Info(`wrote {#written} of {#partitions} partitions for era {era}, gen {gen}`)
+		self.logger:Info(`wrote {writtenCount} of {#partitions} partitions for era {era}, gen {gen}`)
 	end
 	return written
 end

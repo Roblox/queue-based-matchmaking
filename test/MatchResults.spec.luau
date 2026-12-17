@@ -51,8 +51,8 @@ describe("MatchResults", function()
 	-- Reads back every partition writeAsync reports as written.
 	local function readBack(results, written)
 		local matchIds = {}
-		for _, partition in written do
-			for _, match in results:getPartitionAsync(1, 1, partition.partitionNumber) do
+		for partitionNumber in written do
+			for _, match in results:getPartitionAsync(1, 1, partitionNumber) do
 				table.insert(matchIds, match.matchId)
 			end
 		end

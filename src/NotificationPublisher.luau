@@ -145,7 +145,7 @@ function NotificationPublisher.plan(
 	self: NotificationPublisher,
 	era: number,
 	gen: number,
-	partitions: { Types.Partition },
+	partitions: { [number]: Types.Partition },
 	ticketById: { [string]: Types.PoolTicket },
 	ingestShardCount: number
 ): Plan
@@ -158,7 +158,14 @@ function NotificationPublisher.plan(
 	}
 	local messagesByShard = plan.messagesByShard
 	local pairsByShard: { [number]: { Pair } } = {}
-	for _, partition in partitions do
+	-- In order, because each message names the range of partitions its bloom covers.
+	local partitionNumbers = {}
+	for partitionNumber in partitions do
+		table.insert(partitionNumbers, partitionNumber)
+	end
+	table.sort(partitionNumbers)
+	for _, partitionNumber in partitionNumbers do
+		local partition = partitions[partitionNumber]
 		local seen: { [string]: boolean } = {}
 		local function addPair(lobbyId: string)
 			if not seen[lobbyId] then
@@ -166,8 +173,8 @@ function NotificationPublisher.plan(
 				local shard = NotificationUtils.getShard(lobbyId)
 				pairsByShard[shard] = pairsByShard[shard] or {}
 				table.insert(pairsByShard[shard], {
-					partitionNumber = partition.partitionNumber,
-					key = NotificationUtils.getPairKey(lobbyId, partition.partitionNumber),
+					partitionNumber = partitionNumber,
+					key = NotificationUtils.getPairKey(lobbyId, partitionNumber),
 				})
 			end
 		end
