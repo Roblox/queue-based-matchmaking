@@ -86,12 +86,11 @@ describe("Matchmaker across servers", function()
 		expect(#b.found).toBe(1)
 	end)
 
-	it("hands leadership over when the leader's server shuts down", function()
+	it("hands leadership over when the leader's server shuts down, and keeps its tickets", function()
 		local cloud = fakes.newCloud()
-		local a, b, c = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b"), fakes.newServer(cloud, "c")
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
 		a.register(fakes.pairUp)
 		b.register(fakes.pairUp)
-		c.register(fakes.pairUp)
 
 		-- Only servers holding tickets run for leader, so a leads.
 		addTicket(a)
@@ -100,13 +99,13 @@ describe("Matchmaker across servers", function()
 		fakes.advance(1)
 
 		addTicket(b)
-		addTicket(c)
-		fakes.advance(15)
+		fakes.advance(20)
 
-		expect(#a.found).toBe(0)
+		expect(a.matchmaker.leader.isLeader).toBe(false)
+		expect(b.matchmaker.leader.isLeader).toBe(true)
+		expect(#a.found).toBe(1)
 		expect(#b.found).toBe(1)
-		expect(#c.found).toBe(1)
-		expect(b.found[1].match.matchId).toBe(c.found[1].match.matchId)
+		expect(a.found[1].match.matchId).toBe(b.found[1].match.matchId)
 	end)
 
 	it("lets another server lead when the first one to run has a restart scheduled", function()

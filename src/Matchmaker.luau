@@ -253,12 +253,13 @@ function Matchmaker.unregisterAsync(self: Matchmaker)
 	end
 end
 
--- Bound to close so every pool releases leadership before the server shuts down. Tickets are left to the game.
-local function unregisterAllAsync()
+-- Bound to close so every pool releases leadership before the server shuts down. Tickets are left to the game, so
+-- the pools keep running.
+local function releaseLeadershipAsync()
 	local tasks = {}
 	for _, matchmaker in matchmakerByPoolName do
 		table.insert(tasks, function()
-			matchmaker:unregisterAsync()
+			matchmaker.leader:closeAsync()
 		end)
 	end
 	Utils.runAllAsync(tasks)
@@ -280,7 +281,7 @@ function Matchmaker.registerAsync(
 	matchmakerByPoolName[poolName] = matchmaker
 	if not isBoundToClose then
 		isBoundToClose = true
-		services.game:BindToClose(unregisterAllAsync)
+		services.game:BindToClose(releaseLeadershipAsync)
 	end
 	start(matchmaker)
 	return matchmaker :: any

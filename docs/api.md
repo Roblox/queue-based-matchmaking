@@ -117,7 +117,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
  <summary><code><b>matchmaker:unregisterAsync</b>(): ()</code></summary>
  <br>
 
-> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. Matchmakers close automatically when the server shuts down.
+> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. When the server shuts down, matchmakers stop leading the pool but keep running.
 >
 > After you call `unregisterAsync`:
 >
