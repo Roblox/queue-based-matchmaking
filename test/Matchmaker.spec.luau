@@ -186,22 +186,6 @@ describe("Matchmaker across servers", function()
 		expect(b.warnings).toEqual({})
 	end)
 
-	it("fails a ticket removed after the pool was unregistered without waiting for the leader", function()
-		local cloud = fakes.newCloud()
-		local a = fakes.newServer(cloud, "a")
-		a.register(never)
-		local ticket = addTicket(a)
-		fakes.advance(10)
-		fakes.spawn(a.matchmaker.unregisterAsync, a.matchmaker)
-		fakes.advance(1)
-
-		local remove = fakes.spawn(a.matchmaker.removeFromPoolAsync, a.matchmaker, ticket.id)
-
-		expect(remove.ok).toBe(true)
-		expect(#a.failed).toBe(1)
-		expect(a.failed[1].reason).toBe("Removed")
-	end)
-
 	it("cancels a ticket on the next tick when the tick that cancelled it couldn't be stored", function()
 		local cloud = fakes.newCloud()
 		local a = fakes.newServer(cloud, "a")

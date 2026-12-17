@@ -225,20 +225,22 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 end
 
 local function buildRequeueRemovalBatches(self: Lobby): { Types.TicketRemovalBatch }
+	local latestExpiresAtMs = 0
+	for ticketId in self.pendingCancellationTicketIds do
+		local ticket = self.ticketById[ticketId]
+		latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+	end
 	local batches: { Types.TicketRemovalBatch } = {}
 	local bytes = math.huge
 	for ticketId in self.pendingCancellationTicketIds do
-		local ticket = self.ticketById[ticketId]
 		local ticketIdBytes = Utils.getJsonBytes(ticketId, self.httpService) + 1
 		if bytes + ticketIdBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
-			local batch: Types.TicketRemovalBatch = { t = "TicketRemovalBatch", r = {}, e = 0, o = self.jobId }
+			local batch: Types.TicketRemovalBatch =
+				{ t = "TicketRemovalBatch", r = {}, e = latestExpiresAtMs, o = self.jobId }
 			table.insert(batches, batch)
-			-- e grows to a 13-digit timestamp.
-			bytes = Utils.getJsonBytes(batch, self.httpService) + 12
+			bytes = Utils.getJsonBytes(batch, self.httpService)
 		end
-		local batch = batches[#batches]
-		table.insert(batch.r, ticketId)
-		batch.e = math.max(batch.e, ticket.createdAtMs + ticket.durationSeconds * 1000)
+		table.insert(batches[#batches].r, ticketId)
 		bytes += ticketIdBytes
 	end
 	return batches
@@ -376,16 +378,11 @@ function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string)
 	local wasPending = self.pendingCancellationTicketIds[ticketId]
 	self.pendingCancellationTicketIds[ticketId] = true
 	local ok, err = sendRemovalAsync(self, ticket, true)
-	local isHeld = self.ticketById[ticketId] == ticket
 	if not ok then
-		if isHeld and not wasPending then
+		if self.ticketById[ticketId] == ticket and not wasPending then
 			self.pendingCancellationTicketIds[ticketId] = nil
 		end
 		error(err, 0)
-	end
-	if isHeld and self.isClosed then
-		-- An unregistered pool no longer hears from the leader.
-		forgetAndNotifyFailed(self, ticket, "Removed")
 	end
 end
 
