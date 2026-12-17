@@ -46,6 +46,8 @@ export type Lobby = typeof(setmetatable(
 		lookup: MatchLookup.MatchLookup,
 		callbacks: Callbacks,
 		ticketById: { [string]: Types.Ticket },
+		-- Asked of the leader and not yet answered.
+		pendingCancellationTicketIds: { [string]: boolean },
 		-- Tickets added before the first era. The requeue sends them, so removing one sends nothing.
 		unsentTicketIds: { [string]: boolean },
 		currentEra: number?,
@@ -79,6 +81,7 @@ function Lobby.new(
 		lookup = lookup,
 		callbacks = callbacks,
 		ticketById = {},
+		pendingCancellationTicketIds = {},
 		unsentTicketIds = {},
 		currentEra = nil,
 		ingestShardCount = nil,
@@ -112,29 +115,35 @@ local function spawnUserCallback(self: Lobby, name: string, callback: (...any) -
 	end, ...)
 end
 
+local function newRemoval(self: Lobby, ticket: Types.Ticket, shouldBroadcast: boolean): Types.TicketRemoval
+	return {
+		t = "TicketRemoval",
+		r = ticket.id,
+		e = ticket.createdAtMs + ticket.durationSeconds * 1000,
+		o = self.jobId,
+		b = shouldBroadcast,
+	}
+end
+
 -- Only a ticket that was sent is removed, and sending needs an era. Resends while the era changes, since the new
--- era's requeue may have carried the ticket over.
-local function sendRemovalAsync(self: Lobby, ticket: Types.Ticket): (boolean, any)
-	local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
-	local secondsUntilExpiration = getSecondsUntilExpiration(self, expiresAtMs)
+-- era's requeue may have carried the ticket over. A cancellation is resent by the requeue instead.
+local function sendRemovalAsync(self: Lobby, ticket: Types.Ticket, shouldBroadcast: boolean): (boolean, any)
+	local removal = newRemoval(self, ticket, shouldBroadcast)
+	local secondsUntilExpiration = getSecondsUntilExpiration(self, removal.e)
 	if secondsUntilExpiration == nil then
 		return true
 	end
 	repeat
 		local era = self.currentEra :: number
 		local ok, err = pcall(function()
-			self.ingest:addAsync(era, {
-				t = "TicketRemoval",
-				r = ticket.id,
-				e = expiresAtMs,
-			}, secondsUntilExpiration, self.ingestShardCount)
+			self.ingest:addAsync(era, removal, secondsUntilExpiration, self.ingestShardCount)
 		end)
 		if not ok then
 			self.logger:Warn(`failed to send removal for ticket {ticket.id}: {err}`)
 			return false, err
 		end
 		self.logger:Info(`sent removal for ticket {ticket.id} in era {era}`)
-	until self.currentEra == era
+	until shouldBroadcast or self.currentEra == era
 	return true
 end
 
@@ -148,6 +157,7 @@ end
 
 local function forget(self: Lobby, ticket: Types.Ticket)
 	self.ticketById[ticket.id] = nil
+	self.pendingCancellationTicketIds[ticket.id] = nil
 	self.unsentTicketIds[ticket.id] = nil
 end
 
@@ -159,11 +169,17 @@ local function notifyFailed(self: Lobby, ticket: Types.Ticket, reason: Types.Fai
 	end
 end
 
+local function forgetAndNotifyFailed(self: Lobby, ticket: Types.Ticket, reason: Types.FailureReason)
+	forget(self, ticket)
+	notifyTicketsUpdated(self, {}, { ticket })
+	notifyFailed(self, ticket, reason)
+end
+
 local function expire(self: Lobby, ticket: Types.Ticket)
 	local isUnsent = self.unsentTicketIds[ticket.id]
 	forget(self, ticket)
 	if not isUnsent then
-		task.spawn(sendRemovalAsync, self, ticket)
+		task.spawn(sendRemovalAsync, self, ticket, false)
 	end
 	notifyFailed(self, ticket, "Expired")
 end
@@ -193,6 +209,9 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 	-- Starts full, so the first ticket opens a batch.
 	local bytes = math.huge
 	for _, ticket in self.ticketById do
+		if self.pendingCancellationTicketIds[ticket.id] then
+			continue
+		end
 		local ticketBytes = Utils.getJsonBytes(ticket, self.httpService) + 1
 		if bytes + ticketBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			local batch: Types.TicketAddBatch = { t = "TicketAddBatch", a = {}, o = self.jobId }
@@ -201,6 +220,26 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 		end
 		table.insert(batches[#batches].a, ticket)
 		bytes += ticketBytes
+	end
+	return batches
+end
+
+local function buildRequeueRemovalBatches(self: Lobby): { Types.TicketRemovalBatch }
+	local batches: { Types.TicketRemovalBatch } = {}
+	local bytes = math.huge
+	for ticketId in self.pendingCancellationTicketIds do
+		local ticket = self.ticketById[ticketId]
+		local ticketIdBytes = Utils.getJsonBytes(ticketId, self.httpService) + 1
+		if bytes + ticketIdBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
+			local batch: Types.TicketRemovalBatch = { t = "TicketRemovalBatch", r = {}, e = 0, o = self.jobId }
+			table.insert(batches, batch)
+			-- e grows to a 13-digit timestamp.
+			bytes = Utils.getJsonBytes(batch, self.httpService) + 12
+		end
+		local batch = batches[#batches]
+		table.insert(batch.r, ticketId)
+		batch.e = math.max(batch.e, ticket.createdAtMs + ticket.durationSeconds * 1000)
+		bytes += ticketIdBytes
 	end
 	return batches
 end
@@ -219,6 +258,14 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 			end
 		end)
 	end
+	for _, batch in buildRequeueRemovalBatches(self) do
+		table.insert(tasks, function()
+			local secondsUntilExpiration = getSecondsUntilExpiration(self, batch.e)
+			if secondsUntilExpiration then
+				self.ingest:addAsync(era, batch, secondsUntilExpiration, self.ingestShardCount)
+			end
+		end)
+	end
 	local ok = true
 	for _, result in Utils.runAllAsync(tasks) do
 		if not result.ok then
@@ -227,7 +274,7 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 		end
 	end
 	if ok and #tasks > 0 then
-		self.logger:Info(`requeued tickets in {#tasks} batches for era {era}`)
+		self.logger:Info(`requeued tickets in {#tasks} requests for era {era}`)
 	end
 	return ok
 end
@@ -306,7 +353,7 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 				forget(self, ticket)
 			end
 			-- The add may have landed even though it errored.
-			task.spawn(sendRemovalAsync, self, ticket)
+			task.spawn(sendRemovalAsync, self, ticket, false)
 			notifyTicketsUpdated(self, {}, {})
 			error(err, 0)
 		end
@@ -316,25 +363,30 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 	return ticket
 end
 
-function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string): boolean
+-- The ticket stays held until the leader answers with a cancellation or a match.
+function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string)
 	local ticket = self.ticketById[ticketId]
 	if ticket == nil then
-		return false
+		error(`ticket {ticketId} isn't waiting on this server`, 0)
+	elseif self.unsentTicketIds[ticketId] then
+		forgetAndNotifyFailed(self, ticket, "Removed")
+		return
 	end
-	if not self.unsentTicketIds[ticketId] then
-		local ok, err = sendRemovalAsync(self, ticket)
-		if not ok then
-			error(err, 0)
+	-- Set before sending, so a requeue that starts meanwhile carries the cancellation.
+	local wasPending = self.pendingCancellationTicketIds[ticketId]
+	self.pendingCancellationTicketIds[ticketId] = true
+	local ok, err = sendRemovalAsync(self, ticket, true)
+	local isHeld = self.ticketById[ticketId] == ticket
+	if not ok then
+		if isHeld and not wasPending then
+			self.pendingCancellationTicketIds[ticketId] = nil
 		end
-		-- The ticket may have matched or expired while the removal was sending.
-		if self.ticketById[ticketId] ~= ticket then
-			return false
-		end
+		error(err, 0)
 	end
-	forget(self, ticket)
-	notifyTicketsUpdated(self, {}, { ticket })
-	notifyFailed(self, ticket, "Removed")
-	return true
+	if isHeld and self.isClosed then
+		-- An unregistered pool no longer hears from the leader.
+		forgetAndNotifyFailed(self, ticket, "Removed")
+	end
 end
 
 function Lobby.hasTickets(self: Lobby): boolean
@@ -384,6 +436,13 @@ function Lobby.applyMatch(self: Lobby, match: Types.Match)
 			end
 		end
 	end)
+end
+
+function Lobby.applyCancellation(self: Lobby, ticketId: string)
+	local ticket = self.ticketById[ticketId]
+	if ticket then
+		forgetAndNotifyFailed(self, ticket, "Removed")
+	end
 end
 
 function Lobby.start(self: Lobby)

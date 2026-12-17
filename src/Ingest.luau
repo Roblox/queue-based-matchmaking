@@ -102,6 +102,7 @@ function Ingest.addAsync(
 	local ticketId = if event.t == "TicketAdd"
 		then event.a.id
 		elseif event.t == "TicketAddBatch" then event.a[1].id
+		elseif event.t == "TicketRemovalBatch" then event.r[1]
 		else event.r
 	local shard = Utils.hash(ticketId, shardCount or MIN_SHARD_COUNT) + 1
 	getQueue(self, era, shard):AddAsync(event, expirationSeconds)

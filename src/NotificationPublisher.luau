@@ -146,7 +146,7 @@ function NotificationPublisher.plan(
 	era: number,
 	gen: number,
 	partitions: { [number]: Types.Partition },
-	ticketById: { [string]: Types.PoolTicket },
+	lobbyIdByTicketId: { [string]: string },
 	ingestShardCount: number
 ): Plan
 	local plan: Plan = {
@@ -180,8 +180,11 @@ function NotificationPublisher.plan(
 		end
 		for _, match in partition.matches do
 			for _, ticketId in match.ticketIds do
-				addPair(ticketById[ticketId].lobbyId)
+				addPair(lobbyIdByTicketId[ticketId])
 			end
+		end
+		for _, ticketId in partition.cancelled do
+			addPair(lobbyIdByTicketId[ticketId])
 		end
 	end
 	for shard, pairs in pairsByShard do

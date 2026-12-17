@@ -81,6 +81,8 @@ local function removalsInEra(cloud, era: number): { string }
 	for _, event in ingest:drainAsync(era, fakes.DateTime.now().UnixTimestampMillis) do
 		if event.t == "TicketRemoval" then
 			table.insert(ticketIds, event.r)
+		elseif event.t == "TicketRemovalBatch" then
+			table.move(event.r, 1, #event.r, #ticketIds + 1, ticketIds)
 		end
 	end
 	return ticketIds
@@ -137,13 +139,18 @@ describe("Lobby", function()
 		expect(lobby:hasTickets()).toBe(false)
 	end)
 
-	it("removes a ticket once", function()
+	it("removes a ticket once, and throws for a ticket it doesn't hold", function()
 		local lobby = newLobby(fakes.newCloud(), {})
 		local ticket = lobby:addToPoolAsync({})
 
-		expect(lobby:removeFromPoolAsync(ticket.id)).toBe(true)
-		expect(lobby:removeFromPoolAsync(ticket.id)).toBe(false)
-		expect(lobby:removeFromPoolAsync("never-added")).toBe(false)
+		lobby:removeFromPoolAsync(ticket.id)
+		expect(lobby:hasTickets()).toBe(false)
+		expect(function()
+			lobby:removeFromPoolAsync(ticket.id)
+		end).toThrow("isn't waiting on this server")
+		expect(function()
+			lobby:removeFromPoolAsync("never-added")
+		end).toThrow("isn't waiting on this server")
 	end)
 
 	it("sends nothing for a ticket removed before the first era", function()
@@ -151,7 +158,7 @@ describe("Lobby", function()
 		local lobby = newLobby(cloud, {})
 		local ticket = lobby:addToPoolAsync({})
 
-		expect(lobby:removeFromPoolAsync(ticket.id)).toBe(true)
+		lobby:removeFromPoolAsync(ticket.id)
 		lobby:observeIngestShardCount(1)
 		lobby:observeEra(1)
 
@@ -166,9 +173,38 @@ describe("Lobby", function()
 		lobby:observeEra(1)
 		local ticket = lobby:addToPoolAsync({})
 
-		expect(lobby:removeFromPoolAsync(ticket.id)).toBe(true)
+		lobby:removeFromPoolAsync(ticket.id)
 
 		expect(removalsInEra(cloud, 1)).toEqual({ ticket.id })
+	end)
+
+	it("requeues a ticket it asked to cancel as a cancellation, and retries it like a ticket", function()
+		local cloud, warnings = fakes.newCloud(), {}
+		local lobby = newLobby(cloud, warnings)
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+		local cancelling, waiting = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
+		lobby:removeFromPoolAsync(cancelling.id)
+
+		-- Both of the requeue's requests fail, so the next message from the leader starts it again.
+		cloud.failNext("AddAsync", 2)
+		lobby:observeEra(2)
+		expect(#warnings).toBe(2)
+		lobby:observeEra(2)
+
+		local addedIds, cancelledIds = {}, {}
+		local ingest = Ingest.new("pool", cloud.MemoryStoreService, fakes.DateTime, newLogger({}))
+		for _, event in ingest:drainAsync(2, fakes.DateTime.now().UnixTimestampMillis) do
+			if event.t == "TicketAddBatch" then
+				for _, ticket in event.a do
+					table.insert(addedIds, ticket.id)
+				end
+			elseif event.t == "TicketRemovalBatch" then
+				table.move(event.r, 1, #event.r, #cancelledIds + 1, cancelledIds)
+			end
+		end
+		expect(addedIds).toEqual({ waiting.id })
+		expect(cancelledIds).toEqual({ cancelling.id })
 	end)
 
 	it("resends a removal to an era that started while it was sending", function()
@@ -187,7 +223,7 @@ describe("Lobby", function()
 			addAsync(self, era, event, expirationSeconds, shardCount)
 		end
 
-		expect(lobby:removeFromPoolAsync(ticket.id)).toBe(true)
+		lobby:removeFromPoolAsync(ticket.id)
 
 		expect(removalsInEra(cloud, 1)).toEqual({ ticket.id })
 		expect(removalsInEra(cloud, 2)).toEqual({ ticket.id })

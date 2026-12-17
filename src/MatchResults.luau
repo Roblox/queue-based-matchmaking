@@ -60,29 +60,47 @@ local function getResultMap(self: MatchResults, era: number, gen: number): Memor
 	return self.memoryStoreService:GetHashMap(`mm_match_{self.poolName}_{era}_{gen}`)
 end
 
-local function partitionMatches(self: MatchResults, matches: { Types.Match }): ({ Types.Partition }, { Types.Match })
-	local emptyPartitionBytes = Utils.getJsonBytes({ m = {} }, self.httpService)
+local function partitionResults(
+	self: MatchResults,
+	matches: { Types.Match },
+	cancelledTicketIds: { string }
+): ({ Types.Partition }, { Types.Match })
+	local emptyPartitionBytes = Utils.getJsonBytes({ m = {}, c = {} }, self.httpService)
 	local partitions: { Types.Partition } = {}
 	local oversized = {}
 	local bytes, ticketCount = 0, 0
-	for _, match in matches do
-		local matchBytes = Utils.getJsonBytes(match, self.httpService)
-		local current = partitions[#partitions]
-		if emptyPartitionBytes + matchBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
-			table.insert(oversized, match)
-		elseif
-			current
-			and bytes + 1 + matchBytes <= Constants.MAX_MEMORY_STORE_VALUE_BYTES
-			and ticketCount + #match.ticketIds <= MAX_TICKETS_PER_PARTITION
-		then
-			table.insert(current.matches, match)
-			bytes += 1 + matchBytes
-			ticketCount += #match.ticketIds
-		else
-			table.insert(partitions, { matches = { match } })
-			bytes = emptyPartitionBytes + matchBytes
-			ticketCount = #match.ticketIds
+	local function reserve(item: any, itemTicketCount: number): Types.Partition?
+		local itemBytes = Utils.getJsonBytes(item, self.httpService)
+		if emptyPartitionBytes + itemBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
+			return nil
 		end
+		local current = partitions[#partitions]
+		if
+			current
+			and bytes + 1 + itemBytes <= Constants.MAX_MEMORY_STORE_VALUE_BYTES
+			and ticketCount + itemTicketCount <= MAX_TICKETS_PER_PARTITION
+		then
+			bytes += 1 + itemBytes
+			ticketCount += itemTicketCount
+			return current
+		end
+		local partition: Types.Partition = { matches = {}, cancelled = {} }
+		table.insert(partitions, partition)
+		bytes = emptyPartitionBytes + itemBytes
+		ticketCount = itemTicketCount
+		return partition
+	end
+	for _, match in matches do
+		local partition = reserve(match, #match.ticketIds)
+		if partition then
+			table.insert(partition.matches, match)
+		else
+			table.insert(oversized, match)
+		end
+	end
+	for _, ticketId in cancelledTicketIds do
+		-- A ticket id always fits.
+		table.insert((reserve(ticketId, 1) :: Types.Partition).cancelled, ticketId)
 	end
 	return partitions, oversized
 end
@@ -94,10 +112,10 @@ local function writePartitionAsync(
 	partitionNumber: number,
 	partition: Types.Partition
 )
-	-- m: matches
+	-- m: matches, c: cancelled
 	getResultMap(self, era, gen):SetAsync(
 		tostring(partitionNumber),
-		{ m = partition.matches },
+		{ m = partition.matches, c = partition.cancelled },
 		Constants.MATCH_RESULTS_SECONDS
 	)
 end
@@ -107,9 +125,10 @@ function MatchResults.writeAsync(
 	self: MatchResults,
 	era: number,
 	gen: number,
-	matches: { Types.Match }
+	matches: { Types.Match },
+	cancelledTicketIds: { string }
 ): { [number]: Types.Partition }
-	local partitions, oversized = partitionMatches(self, matches)
+	local partitions, oversized = partitionResults(self, matches, cancelledTicketIds)
 	for _, match in oversized do
 		self.logger:Warn(`dropping match {match.matchId}: it doesn't fit in one 32KB partition`)
 	end
@@ -141,9 +160,9 @@ function MatchResults.getPartitionAsync(
 	era: number,
 	gen: number,
 	partitionNumber: number
-): { Types.Match }?
+): Types.Partition?
 	local value = getResultMap(self, era, gen):GetAsync(tostring(partitionNumber))
-	return if value then value.m else nil
+	return if value then { matches = value.m, cancelled = value.c } else nil
 end
 
 return MatchResults

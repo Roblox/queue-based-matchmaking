@@ -49,6 +49,7 @@ NotificationReceiver.__index = NotificationReceiver
 
 export type Listener = {
 	onMatch: (Types.Match) -> (),
+	onCancelled: (ticketId: string) -> (),
 	-- isNewest is whether the message is the newest of its kind this server has received.
 	onMatchNotification: (notification: Types.MatchNotification, isNewest: boolean) -> (),
 	onHeartbeat: (heartbeat: Types.Heartbeat, isNewest: boolean) -> (),
@@ -224,24 +225,27 @@ local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, pa
 		return
 	end
 	self.readingPartitionIds[id] = true
-	local ok, matches = pcall(Utils.retryWithBackoffAsync, function()
+	local ok, partition = pcall(Utils.retryWithBackoffAsync, function()
 		return self.results:getPartitionAsync(key.e, key.g, partitionNumber)
 	end, PARTITION_READ_ATTEMPTS, PARTITION_READ_RETRY_DELAY_SECONDS)
 	self.readingPartitionIds[id] = nil
 	if not ok then
 		if self.pendingPartitions[id] == nil then
-			self.logger:Warn(`failed to read match partition {id}, retrying on heartbeats: {matches}`)
+			self.logger:Warn(`failed to read match partition {id}, retrying on heartbeats: {partition}`)
 			self.pendingPartitions[id] = { key = key, partitionNumber = partitionNumber, addedAt = os.time() }
 		end
 		return
 	end
 	self.pendingPartitions[id] = nil
-	if matches == nil then
+	if partition == nil then
 		self.logger:Warn(`match partition {id} expired before it was read`)
 		return
 	end
-	for _, match in matches do
+	for _, match in partition.matches do
 		self.listener.onMatch(Utils.deepFreeze(match))
+	end
+	for _, ticketId in partition.cancelled do
+		self.listener.onCancelled(ticketId)
 	end
 end
 
@@ -257,7 +261,7 @@ local function retryPendingPartitions(self: NotificationReceiver)
 	end
 end
 
--- The listener ignores matches for tickets it doesn't hold, so delivering one twice is harmless.
+-- The listener ignores matches and cancellations for tickets it doesn't hold, so delivering one twice is harmless.
 local function dispatchMatches(self: NotificationReceiver, notification: Types.MatchNotification)
 	local key = notification.k
 	local ok, bloom = pcall(self.encodingService.Base64Decode, self.encodingService, buffer.fromstring(notification.b))
