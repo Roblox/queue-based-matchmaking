@@ -72,7 +72,7 @@ QueueBasedMatchmaking tracks tickets, not the players or parties stored inside t
 
 You can respond to queue and party events with the methods in the [API reference](api.md). Below are some common ways to do so:
 
-- **Player cancels or server shuts down.** Call `removeFromPoolAsync` when a player leaves the queue or when the server shuts down in `game:BindToClose`. Wrap the call in `pcall`, because it throws if the ticket is no longer waiting.
+- **Player cancels or server shuts down.** Call `removeFromPoolAsync` when a player leaves the queue or when the server shuts down in `game:BindToClose`. Wrap the call in `pcall`, because it throws if the ticket already matched or expired, or if sending the removal fails.
 - **Player disconnects.** In `Players.PlayerRemoving`, call `removeFromPoolAsync` for a solo ticket. For a party ticket, leave the ticket in the pool if the remaining players can still match, cancel it with `removeFromPoolAsync` and requeue the remaining players, or cancel it without requeuing.
 - **Teleport fails.** If `TeleportService:TeleportAsync` fails or `TeleportInitFailed` fires, retry the teleport, requeue the affected players, or let the match continue without them.
 

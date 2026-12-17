@@ -45,7 +45,7 @@ end
 local function ticketAdd(id: string): Types.TicketAdd
 	return {
 		t = "TicketAdd",
-		a = { id = id, createdAtMs = os.clock() * 1000, durationSeconds = 60, data = {} },
+		a = { id = id, createdAtMs = os.clock() * 1000, durationSeconds = 60, playerIds = {}, data = {} },
 		o = "a",
 	}
 end

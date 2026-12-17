@@ -82,19 +82,12 @@ local function queuePlayers(players: { Player })
 	end
 	local avgSkill = totalSkill / #players
 
-	-- Keep track of the Player IDs so we can use them later when a match is found
-	local playerIds = table.create(#players)
-	for i, p in players do
-		playerIds[i] = p.UserId
-	end
-
 	-- Submit a single ticket for the players
 	local ticketData = {
-		playerIds = playerIds,
-		numPlayers = #playerIds,
+		numPlayers = #players,
 		skill = avgSkill,
 	}
-	matchmaker:addToPoolAsync(ticketData)
+	matchmaker:addToPoolAsync(players, ticketData)
 end
 ```
 
@@ -161,7 +154,7 @@ local ARENA_PLACE_ID = 1234567890
 local function onMatchFound(ticket, match)
 	-- Get the players in the ticket
 	local matchedPlayers = {}
-	for _, id in ticket.data.playerIds do
+	for _, id in ticket.playerIds do
 		table.insert(matchedPlayers, Players:GetPlayerByUserId(id))
 	end
 

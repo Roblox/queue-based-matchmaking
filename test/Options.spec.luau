@@ -36,7 +36,7 @@ local function never()
 end
 
 local function addTicket(server)
-	local call = fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+	local call = fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, fakes.players(1), {})
 	fakes.advance(1)
 	expect(call.isDone).toBe(true)
 	expect(call.ok).toBe(true)

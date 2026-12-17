@@ -127,6 +127,7 @@ type Ticket = {
 	id: string,
 	createdAtMs: number,
 	durationSeconds: number,
+	playerIds: { number },
 	data: { [string]: any },
 }
 
@@ -137,6 +138,7 @@ local function makeTicket(id: string, data: { [string]: any }, waitedSeconds: nu
 		id = id,
 		createdAtMs = nowMs - (waitedSeconds or 0) * 1000,
 		durationSeconds = 300,
+		playerIds = table.freeze({}),
 		data = table.freeze(table.clone(data)),
 	})
 end
