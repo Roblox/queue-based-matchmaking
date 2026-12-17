@@ -440,6 +440,15 @@ function fakes.advance(seconds: number)
 end
 
 -- Runs a yielding call off the test thread, which has to stay free to advance the clock.
+-- Stand-ins for the Players with these user ids.
+function fakes.players(...: number): { Player }
+	local players = {}
+	for _, userId in { ... } do
+		table.insert(players, { UserId = userId })
+	end
+	return players :: any
+end
+
 function fakes.spawn(callback: (...any) -> ...any, ...: any)
 	local call = { isDone = false, ok = false, value = nil :: any }
 	task.spawn(function(...)

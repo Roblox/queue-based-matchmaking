@@ -30,6 +30,8 @@ local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
 local TICKET_ID_BYTES = 8
+-- Keeps a ticket with the largest data within one MemoryStore value.
+local MAX_TICKET_PLAYERS = 50
 local MAX_TICKET_DATA_BYTES = 31 * 1024
 
 local Lobby = {}
@@ -321,7 +323,7 @@ local function generateId(self: Lobby, byteCount: number): string
 	return buffer.tostring(self.encodingService:Base64Encode(bytes))
 end
 
-local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ticket
+local function createTicketAsync(self: Lobby, playerIds: { number }, data: { [string]: any }): Types.Ticket
 	if self.isClosed then
 		error("the pool was unregistered while the ticket was being added", 0)
 	end
@@ -330,6 +332,7 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 		id = generateId(self, TICKET_ID_BYTES),
 		createdAtMs = createdAtMs,
 		durationSeconds = self.options.ticketDurationSeconds,
+		playerIds = playerIds,
 		data = data,
 	})
 	self.ticketById[ticket.id] = ticket
@@ -404,8 +407,25 @@ local function copyData(self: Lobby, data: any): { [string]: any }
 	return self.httpService:JSONDecode(json)
 end
 
-function Lobby.addToPoolAsync(self: Lobby, data: { [string]: any }): Types.Ticket
-	return createTicketAsync(self, copyData(self, data))
+local function getPlayerIds(players: any): { number }
+	if type(players) ~= "table" or #players == 0 or #players > MAX_TICKET_PLAYERS then
+		error(`players must be an array of 1 to {MAX_TICKET_PLAYERS} Players`, 0)
+	end
+	local playerIds = table.create(#players)
+	for i, player in players do
+		local ok, userId = pcall(function()
+			return player.UserId
+		end)
+		if not ok or type(userId) ~= "number" then
+			error(`players must be an array of 1 to {MAX_TICKET_PLAYERS} Players`, 0)
+		end
+		playerIds[i] = userId
+	end
+	return playerIds
+end
+
+function Lobby.addToPoolAsync(self: Lobby, players: { Player }, data: { [string]: any }): Types.Ticket
+	return createTicketAsync(self, getPlayerIds(players), copyData(self, data))
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)

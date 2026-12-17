@@ -92,7 +92,7 @@ describe("Lobby", function()
 	it("requeues every ticket it holds for a new leader, addressed to this lobby", function()
 		local cloud, warnings = fakes.newCloud(), {}
 		local lobby = newLobby(cloud, warnings)
-		local first, second = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
+		local first, second = lobby:addToPoolAsync(fakes.players(1), {}), lobby:addToPoolAsync(fakes.players(1), {})
 
 		lobby:observeIngestShardCount(1)
 		lobby:observeEra(1)
@@ -106,7 +106,7 @@ describe("Lobby", function()
 		local lobby = newLobby(cloud, warnings)
 		local expected = {}
 		for _ = 1, 6 do
-			expected[lobby:addToPoolAsync({ padding = string.rep("x", 10 * 1024) }).id] = "b"
+			expected[lobby:addToPoolAsync(fakes.players(1), { padding = string.rep("x", 10 * 1024) }).id] = "b"
 		end
 
 		lobby:observeIngestShardCount(1)
@@ -116,32 +116,44 @@ describe("Lobby", function()
 		expect(warnings).toEqual({})
 	end)
 
+	it("stores the user ids of a ticket's players, and rejects anything else", function()
+		local lobby = newLobby(fakes.newCloud(), {})
+
+		expect(lobby:addToPoolAsync(fakes.players(1, 2), {}).playerIds).toEqual({ 1, 2 })
+		local notPlayers: { any } = { false, {}, { 1 }, { {} }, fakes.players(table.unpack(table.create(51, 1))) }
+		for _, players in notPlayers do
+			expect(function()
+				lobby:addToPoolAsync(players, {})
+			end).toThrow("players must be an array of 1 to 50 Players")
+		end
+	end)
+
 	it("rejects ticket data that is not a small JSON table", function()
 		local lobby = newLobby(fakes.newCloud(), {})
 
 		local notTables: { any } = { false, "text", 1 }
 		for _, data in notTables do
 			expect(function()
-				lobby:addToPoolAsync(data)
+				lobby:addToPoolAsync(fakes.players(1), data)
 			end).toThrow("data must be a table")
 		end
 		expect(function()
-			lobby:addToPoolAsync(nil :: any)
+			lobby:addToPoolAsync(fakes.players(1), nil :: any)
 		end).toThrow("data must be a table")
 		local cyclic: { [string]: any } = {}
 		cyclic.self = cyclic
 		expect(function()
-			lobby:addToPoolAsync(cyclic)
+			lobby:addToPoolAsync(fakes.players(1), cyclic)
 		end).toThrow("data must be JSON-serializable")
 		expect(function()
-			lobby:addToPoolAsync({ padding = string.rep("x", 32 * 1024) })
+			lobby:addToPoolAsync(fakes.players(1), { padding = string.rep("x", 32 * 1024) })
 		end).toThrow("data must be at most")
 		expect(lobby:hasTickets()).toBe(false)
 	end)
 
 	it("removes a ticket once, and throws for a ticket it doesn't hold", function()
 		local lobby = newLobby(fakes.newCloud(), {})
-		local ticket = lobby:addToPoolAsync({})
+		local ticket = lobby:addToPoolAsync(fakes.players(1), {})
 
 		lobby:removeFromPoolAsync(ticket.id)
 		expect(lobby:hasTickets()).toBe(false)
@@ -156,7 +168,7 @@ describe("Lobby", function()
 	it("sends nothing for a ticket removed before the first era", function()
 		local cloud = fakes.newCloud()
 		local lobby = newLobby(cloud, {})
-		local ticket = lobby:addToPoolAsync({})
+		local ticket = lobby:addToPoolAsync(fakes.players(1), {})
 
 		lobby:removeFromPoolAsync(ticket.id)
 		lobby:observeIngestShardCount(1)
@@ -171,7 +183,7 @@ describe("Lobby", function()
 		local lobby = newLobby(cloud, {})
 		lobby:observeIngestShardCount(1)
 		lobby:observeEra(1)
-		local ticket = lobby:addToPoolAsync({})
+		local ticket = lobby:addToPoolAsync(fakes.players(1), {})
 
 		lobby:removeFromPoolAsync(ticket.id)
 
@@ -183,7 +195,8 @@ describe("Lobby", function()
 		local lobby = newLobby(cloud, warnings)
 		lobby:observeIngestShardCount(1)
 		lobby:observeEra(1)
-		local cancelling, waiting = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
+		local cancelling, waiting =
+			lobby:addToPoolAsync(fakes.players(1), {}), lobby:addToPoolAsync(fakes.players(1), {})
 		lobby:removeFromPoolAsync(cancelling.id)
 
 		-- Both of the requeue's requests fail, so the next message from the leader starts it again.
@@ -212,7 +225,7 @@ describe("Lobby", function()
 		local lobby = newLobby(cloud, {})
 		lobby:observeIngestShardCount(1)
 		lobby:observeEra(1)
-		local ticket = lobby:addToPoolAsync({})
+		local ticket = lobby:addToPoolAsync(fakes.players(1), {})
 		local ingest = lobby.ingest :: any
 		local addAsync = ingest.addAsync
 		ingest.addAsync = function(self, era, event, expirationSeconds, shardCount)
