@@ -216,7 +216,7 @@ describe("Matchmaker across servers", function()
 
 		expect(remove.ok).toBe(true)
 		expect(#a.warnings).toBe(1)
-		expect(string.find(a.warnings[1], "failed to write partition", 1, true)).never.toBeNil()
+		expect((string.find(a.warnings[1], "failed to write partition", 1, true))).never.toBeNil()
 		expect(#a.failed).toBe(1)
 		expect(a.failed[1].ticket.id).toBe(ticket.id)
 		expect(a.failed[1].reason).toBe("Removed")
