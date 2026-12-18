@@ -106,7 +106,7 @@ describe("Leader proposal checks", function()
 
 		-- One call for each of the match's two tickets, both held by this server.
 		expect(#server.found).toBe(2)
-		expect(server.found[1].match.matchId).toBe(server.found[2].match.matchId)
+		expect(server.found[1].matchId).toBe(server.found[2].matchId)
 		expect(server.found[1].ticket.id).never.toBe(server.found[2].ticket.id)
 		expect(countWarnings(server, "already in an earlier proposal")).toBe(1)
 		-- The third ticket wasn't matched, so it's still waiting.

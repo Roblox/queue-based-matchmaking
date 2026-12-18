@@ -120,6 +120,20 @@ describe("MatchLookup", function()
 			lookup:getMatchAsync("missing")
 		end).toThrow("not found")
 	end)
+
+	it("returns a match this server wrote without reading it back, until the match expires", function()
+		local cloud = fakes.newCloud()
+		local lookup = MatchLookup.new(cloud.MemoryStoreService)
+		local match = { matchId = "cached", ticketIds = { "a" }, matchData = {} }
+		lookup:writeAsync(match)
+
+		expect(lookup:getMatchAsync("cached")).toEqual(match)
+		expect(cloud.countReads("mm_match_lookup")).toBe(0)
+		fakes.advance(301)
+		expect(function()
+			lookup:getMatchAsync("cached")
+		end).toThrow("not found")
+	end)
 end)
 
 describe("NotificationArchive", function()

@@ -120,12 +120,17 @@ describe("Lobby", function()
 		local lobby = newLobby(fakes.newCloud(), {})
 
 		expect(lobby:addToPoolAsync(fakes.players(1, 2), {}).playerIds).toEqual({ 1, 2 })
-		local notPlayers: { any } = { false, {}, { 1 }, { {} }, fakes.players(table.unpack(table.create(51, 1))) }
+		expect(lobby:addToPoolAsync({}, {}).playerIds).toEqual({})
+		local notPlayers: { any } = { false, { 1 }, { {} } }
 		for _, players in notPlayers do
 			expect(function()
 				lobby:addToPoolAsync(players, {})
-			end).toThrow("players must be an array of 1 to 50 Players")
+			end).toThrow("players must be an array of Players")
 		end
+		expect(function()
+			local manyPlayers = fakes.players(table.unpack(table.create(200, 1234567890)))
+			lobby:addToPoolAsync(manyPlayers, { padding = string.rep("x", 30 * 1024) })
+		end).toThrow("players and data must be at most")
 	end)
 
 	it("rejects ticket data that is not a small JSON table", function()
@@ -147,7 +152,7 @@ describe("Lobby", function()
 		end).toThrow("data must be JSON-serializable")
 		expect(function()
 			lobby:addToPoolAsync(fakes.players(1), { padding = string.rep("x", 32 * 1024) })
-		end).toThrow("data must be at most")
+		end).toThrow("players and data must be at most")
 		expect(lobby:hasTickets()).toBe(false)
 	end)
 
