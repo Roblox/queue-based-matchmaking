@@ -215,7 +215,7 @@ end
 
 function Matchmaker.addToPoolAsync(
 	self: Matchmaker,
-	data: { [string]: any },
+	ticketData: { [string]: any },
 	playerData: { [Player]: { [string]: any } }
 ): Types.Ticket
 	if self.closeState ~= "Open" then
@@ -227,7 +227,7 @@ function Matchmaker.addToPoolAsync(
 	local ready, reason = self.receiver:tryWaitUntilReadyAsync()
 	local ok: boolean, result: any
 	if ready then
-		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, data, playerData)
+		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, ticketData, playerData)
 	else
 		ok, result = false, `not subscribed to match notifications: {reason}`
 	end
