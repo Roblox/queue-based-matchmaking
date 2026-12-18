@@ -20,10 +20,11 @@
 -- SOFTWARE.
 
 --[[
-	Receives matches for one lobby id on its shard's topic, subscribing only while they're needed. MessagingService
-	can drop messages, so each heartbeat checks back from the shard's cursor to the last key already checked, and
-	reads the messages this server missed from NotificationArchive. A match message whose previousKey is missing
-	starts that check right away.
+	Receives matches for the lobby ids that need them, each on its shard's topic, subscribing to a shard only while
+	one of its lobby ids needs it. Each shard keeps its own state, so shards are checked and recovered separately.
+	MessagingService can drop messages, so each heartbeat checks back from a shard's cursor to the last key already
+	checked, and reads the messages this server missed from NotificationArchive. A match message whose previousKey
+	is missing starts that check right away.
 --]]
 
 local BloomFilter = require(script.Parent.BloomFilter)
@@ -61,35 +62,40 @@ type PendingPartition = {
 	addedAt: number,
 }
 
+type ShardState = {
+	shard: number,
+	-- The lobby ids on this shard whose matches are needed.
+	lobbyIds: { [string]: boolean },
+	matchConnection: RBXScriptConnection?,
+	isSubscribing: boolean,
+	unsubscribeTimer: thread?,
+	readyWaiters: { thread },
+	-- Every message on the shard up to this key was received, read back, or published before matches were needed.
+	checkedUpToKey: MessageKey?,
+	isChecking: boolean,
+	-- Match notifications this server has, so checking only reads the ones it missed and can walk back through
+	-- the rest.
+	seen: { [string]: Types.MatchNotification },
+	-- Oldest first. Entries expire with the archive, since checking can't read back further than that.
+	seenOrder: { { id: string, seenAt: number } },
+	-- Partitions whose read failed, retried on each heartbeat until they expire.
+	pendingPartitions: { [string]: PendingPartition },
+	readingPartitionIds: { [string]: boolean },
+}
+
 export type NotificationReceiver = typeof(setmetatable(
 	{} :: {
 		poolName: string,
-		lobbyId: string,
-		shard: number,
 		listener: Listener,
 		results: MatchResults.MatchResults,
 		subscribeError: string?,
 		heartbeatConnection: RBXScriptConnection?,
-		matchConnection: RBXScriptConnection?,
-		isNeeded: boolean,
-		isSubscribing: boolean,
-		unsubscribeTimer: thread?,
-		readyWaiters: { thread },
-		-- Every message on the shard up to this key was received, read back, or published before matches were needed.
-		checkedUpToKey: MessageKey?,
-		isChecking: boolean,
+		-- By shard, created when a lobby id on the shard is first needed.
+		shardStates: { [number]: ShardState },
 		isClosed: boolean,
 		newestKey: MessageKey?,
 		newestHeartbeatKey: MessageKey?,
 		stats: Types.Stats?,
-		-- Match notifications this server has, so checking only reads the ones it missed and can walk back through
-		-- the rest.
-		seen: { [string]: Types.MatchNotification },
-		-- Oldest first. Entries expire with the archive, since checking can't read back further than that.
-		seenOrder: { { id: string, seenAt: number } },
-		-- Partitions whose read failed, retried on each heartbeat until they expire.
-		pendingPartitions: { [string]: PendingPartition },
-		readingPartitionIds: { [string]: boolean },
 		archive: NotificationArchive.NotificationArchive,
 		messagingService: MessagingService,
 		encodingService: any,
@@ -100,7 +106,6 @@ export type NotificationReceiver = typeof(setmetatable(
 
 function NotificationReceiver.new(
 	poolName: string,
-	lobbyId: string,
 	listener: Listener,
 	results: MatchResults.MatchResults,
 	archive: NotificationArchive.NotificationArchive,
@@ -110,32 +115,47 @@ function NotificationReceiver.new(
 ): NotificationReceiver
 	return setmetatable({
 		poolName = poolName,
-		lobbyId = lobbyId,
-		shard = NotificationUtils.getShard(lobbyId),
 		listener = listener,
 		results = results,
 		subscribeError = nil,
 		heartbeatConnection = nil,
-		matchConnection = nil,
-		isNeeded = false,
-		isSubscribing = false,
-		unsubscribeTimer = nil,
-		readyWaiters = {},
-		checkedUpToKey = nil,
-		isChecking = false,
+		shardStates = {},
 		isClosed = false,
 		newestKey = nil,
 		newestHeartbeatKey = nil,
 		stats = nil,
-		seen = {},
-		seenOrder = {},
-		pendingPartitions = {},
-		readingPartitionIds = {},
 		archive = archive,
 		messagingService = messagingService,
 		encodingService = encodingService,
 		logger = logger,
 	}, NotificationReceiver)
+end
+
+local function getShardState(self: NotificationReceiver, lobbyId: string): ShardState
+	local shard = NotificationUtils.getShard(lobbyId)
+	local state = self.shardStates[shard]
+	if state == nil then
+		state = {
+			shard = shard,
+			lobbyIds = {},
+			matchConnection = nil,
+			isSubscribing = false,
+			unsubscribeTimer = nil,
+			readyWaiters = {},
+			checkedUpToKey = nil,
+			isChecking = false,
+			seen = {},
+			seenOrder = {},
+			pendingPartitions = {},
+			readingPartitionIds = {},
+		}
+		self.shardStates[shard] = state
+	end
+	return state
+end
+
+local function isNeeded(state: ShardState): boolean
+	return next(state.lobbyIds) ~= nil
 end
 
 local function formatMessageKey(key: MessageKey): string
@@ -161,9 +181,9 @@ end
 	the oldest key the first notification refers to lets a match dropped just before it still be recovered, at the
 	cost of a few reads of messages published before subscribing.
 --]]
-local function initCheckedUpTo(self: NotificationReceiver, key: MessageKey)
-	if self.checkedUpToKey == nil then
-		self.checkedUpToKey = beforeGen(key)
+local function initCheckedUpTo(state: ShardState, key: MessageKey)
+	if state.checkedUpToKey == nil then
+		state.checkedUpToKey = beforeGen(key)
 	end
 end
 
@@ -198,45 +218,50 @@ local function observeHeartbeat(self: NotificationReceiver, heartbeat: Types.Hea
 	self.listener.onHeartbeat(heartbeat, isNewest)
 end
 
-local function markSeen(self: NotificationReceiver, notification: Types.MatchNotification): boolean
+local function markSeen(state: ShardState, notification: Types.MatchNotification): boolean
 	local id = formatMessageKey(notification.k)
-	if self.seen[id] then
+	if state.seen[id] then
 		return false
 	end
 	local now = os.time()
-	local order = self.seenOrder
+	local order = state.seenOrder
 	local expired = 0
 	while expired < #order and now - order[expired + 1].seenAt >= Constants.NOTIFICATION_ARCHIVE_SECONDS do
 		expired += 1
-		self.seen[order[expired].id] = nil
+		state.seen[order[expired].id] = nil
 	end
 	if expired > 0 then
 		order = table.move(order, expired + 1, #order, 1, {})
-		self.seenOrder = order
+		state.seenOrder = order
 	end
-	self.seen[id] = notification
+	state.seen[id] = notification
 	table.insert(order, { id = id, seenAt = now })
 	return true
 end
 
-local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, partitionNumber: number)
+local function applyMatchesAsync(
+	self: NotificationReceiver,
+	state: ShardState,
+	key: MessageKey,
+	partitionNumber: number
+)
 	local id = `{key.e}_{key.g}_{partitionNumber}`
-	if self.readingPartitionIds[id] then
+	if state.readingPartitionIds[id] then
 		return
 	end
-	self.readingPartitionIds[id] = true
+	state.readingPartitionIds[id] = true
 	local ok, partition = pcall(Utils.retryWithBackoffAsync, function()
 		return self.results:getPartitionAsync(key.e, key.g, partitionNumber)
 	end, PARTITION_READ_ATTEMPTS, PARTITION_READ_RETRY_DELAY_SECONDS)
-	self.readingPartitionIds[id] = nil
+	state.readingPartitionIds[id] = nil
 	if not ok then
-		if self.pendingPartitions[id] == nil then
+		if state.pendingPartitions[id] == nil then
 			self.logger:Warn(`failed to read match partition {id}, retrying on heartbeats: {partition}`)
-			self.pendingPartitions[id] = { key = key, partitionNumber = partitionNumber, addedAt = os.time() }
+			state.pendingPartitions[id] = { key = key, partitionNumber = partitionNumber, addedAt = os.time() }
 		end
 		return
 	end
-	self.pendingPartitions[id] = nil
+	state.pendingPartitions[id] = nil
 	if partition == nil then
 		self.logger:Warn(`match partition {id} expired before it was read`)
 		return
@@ -249,20 +274,20 @@ local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, pa
 	end
 end
 
-local function retryPendingPartitions(self: NotificationReceiver)
+local function retryPendingPartitions(self: NotificationReceiver, state: ShardState)
 	local now = os.time()
-	for id, pending in self.pendingPartitions do
+	for id, pending in state.pendingPartitions do
 		if now - pending.addedAt >= Constants.MATCH_RESULTS_SECONDS then
-			self.pendingPartitions[id] = nil
+			state.pendingPartitions[id] = nil
 			self.logger:Warn(`giving up on match partition {id}: it expired before a read succeeded`)
 		else
-			task.spawn(applyMatchesAsync, self, pending.key, pending.partitionNumber)
+			task.spawn(applyMatchesAsync, self, state, pending.key, pending.partitionNumber)
 		end
 	end
 end
 
 -- The listener ignores matches and cancellations for tickets it doesn't hold, so delivering one twice is harmless.
-local function dispatchMatches(self: NotificationReceiver, notification: Types.MatchNotification)
+local function dispatchMatches(self: NotificationReceiver, state: ShardState, notification: Types.MatchNotification)
 	local key = notification.k
 	local ok, bloom = pcall(self.encodingService.Base64Decode, self.encodingService, buffer.fromstring(notification.b))
 	if not ok or buffer.len(bloom) == 0 then
@@ -270,28 +295,35 @@ local function dispatchMatches(self: NotificationReceiver, notification: Types.M
 		return
 	end
 	for partitionNumber = notification.f, notification.l do
-		if BloomFilter.contains(bloom, NotificationUtils.getPairKey(self.lobbyId, partitionNumber)) then
-			task.spawn(applyMatchesAsync, self, key, partitionNumber)
+		for lobbyId in state.lobbyIds do
+			if BloomFilter.contains(bloom, NotificationUtils.getPairKey(lobbyId, partitionNumber)) then
+				task.spawn(applyMatchesAsync, self, state, key, partitionNumber)
+				break
+			end
 		end
 	end
 end
 
 -- Returns whether the notification was new to this server.
-local function processMatch(self: NotificationReceiver, notification: Types.MatchNotification): boolean
-	if not markSeen(self, notification) then
+local function processMatch(
+	self: NotificationReceiver,
+	state: ShardState,
+	notification: Types.MatchNotification
+): boolean
+	if not markSeen(state, notification) then
 		return false
 	end
-	dispatchMatches(self, notification)
+	dispatchMatches(self, state, notification)
 	return true
 end
 
-local function isUnchecked(self: NotificationReceiver, key: MessageKey): boolean
-	local checkedUpToKey = self.checkedUpToKey
+local function isUnchecked(state: ShardState, key: MessageKey): boolean
+	local checkedUpToKey = state.checkedUpToKey
 	return checkedUpToKey ~= nil and compareMessageKeys(key, checkedUpToKey) > 0
 end
 
-local function isReceivingMatches(self: NotificationReceiver): boolean
-	return self.matchConnection ~= nil and self.isNeeded
+local function isReceivingMatches(state: ShardState): boolean
+	return state.matchConnection ~= nil and isNeeded(state)
 end
 
 --[[
@@ -299,25 +331,25 @@ end
 	its messages are known or one is gone from the archive, and whether every read succeeded. Every message of a
 	published gen was archived, and older gens expire first, so once one is gone every older one is too.
 --]]
-local function checkGenAsync(self: NotificationReceiver, key: MessageKey): (MessageKey?, boolean)
+local function checkGenAsync(self: NotificationReceiver, state: ShardState, key: MessageKey): (MessageKey?, boolean)
 	local previousKey: MessageKey? = nil
 	local isComplete = true
 	local isExpired = false
 	local tasks = {}
 	for messageNumber = 1, key.n do
 		local messageKey = { e = key.e, g = key.g, n = messageNumber }
-		local seen = self.seen[formatMessageKey(messageKey)]
+		local seen = state.seen[formatMessageKey(messageKey)]
 		if seen then
 			previousKey = seen.p
 			continue
 		end
 		table.insert(tasks, function()
-			local ok, notification = pcall(self.archive.readAsync, self.archive, self.shard, messageKey)
+			local ok, notification = pcall(self.archive.readAsync, self.archive, state.shard, messageKey)
 			if not ok then
 				isComplete = false
 				self.logger:Warn(`failed to read match notification {formatMessageKey(messageKey)}: {notification}`)
 			elseif notification then
-				if processMatch(self, notification) then
+				if processMatch(self, state, notification) then
 					self.logger:Info(`recovered match notification {formatMessageKey(messageKey)} from the archive`)
 				end
 				previousKey = notification.p
@@ -336,62 +368,64 @@ end
 	many messages the gen has. checkedUpToKey only moves once every read succeeded, so the next heartbeat retries a
 	failed one.
 --]]
-local function checkAsync(self: NotificationReceiver, fromKey: MessageKey)
-	if self.isChecking then
+local function checkAsync(self: NotificationReceiver, state: ShardState, fromKey: MessageKey)
+	if state.isChecking then
 		return
 	end
-	self.isChecking = true
+	state.isChecking = true
 	local isComplete = true
 	local current: MessageKey? = fromKey
-	while current and isUnchecked(self, current) and isReceivingMatches(self) do
-		local previousKey, isGenComplete = checkGenAsync(self, current)
+	while current and isUnchecked(state, current) and isReceivingMatches(state) do
+		local previousKey, isGenComplete = checkGenAsync(self, state, current)
 		isComplete = isComplete and isGenComplete
 		current = previousKey
 	end
-	if isComplete and isReceivingMatches(self) and isUnchecked(self, fromKey) then
-		self.checkedUpToKey = fromKey
+	if isComplete and isReceivingMatches(state) and isUnchecked(state, fromKey) then
+		state.checkedUpToKey = fromKey
 	end
-	self.isChecking = false
+	state.isChecking = false
 end
 
-local function isMissingAny(self: NotificationReceiver, key: MessageKey): boolean
+local function isMissingAny(state: ShardState, key: MessageKey): boolean
 	for messageNumber = 1, key.n do
-		if not self.seen[formatMessageKey({ e = key.e, g = key.g, n = messageNumber })] then
+		if not state.seen[formatMessageKey({ e = key.e, g = key.g, n = messageNumber })] then
 			return true
 		end
 	end
 	return false
 end
 
-local function onMatchMessage(self: NotificationReceiver, notification: Types.MatchNotification)
-	initCheckedUpTo(self, notification.p or notification.k)
+local function onMatchMessage(self: NotificationReceiver, state: ShardState, notification: Types.MatchNotification)
+	initCheckedUpTo(state, notification.p or notification.k)
 	observeMatchNotification(self, notification)
-	processMatch(self, notification)
+	processMatch(self, state, notification)
 	-- A message is missing right behind this one, so check now instead of waiting for the next heartbeat's cursor.
 	local previousKey = notification.p
-	if previousKey and isUnchecked(self, previousKey) and isMissingAny(self, previousKey) then
-		task.spawn(checkAsync, self, previousKey)
+	if previousKey and isUnchecked(state, previousKey) and isMissingAny(state, previousKey) then
+		task.spawn(checkAsync, self, state, previousKey)
 	end
 end
 
 -- The cursor is the shard's last key as of the previous tick, so checking back from it finds every missed message.
 local function onHeartbeat(self: NotificationReceiver, heartbeat: Types.Heartbeat)
 	observeHeartbeat(self, heartbeat)
-	if not isReceivingMatches(self) then
-		return
-	end
-	retryPendingPartitions(self)
-	local cursorKey: MessageKey? = nil
-	for _, cursor in heartbeat.c do
-		if cursor.s == self.shard then
-			cursorKey = cursor.k
+	for _, state in self.shardStates do
+		if not isReceivingMatches(state) then
+			continue
 		end
-	end
-	-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a key
-	-- below it to be checked from if it's dropped.
-	initCheckedUpTo(self, cursorKey or heartbeat.k)
-	if cursorKey then
-		task.spawn(checkAsync, self, cursorKey)
+		retryPendingPartitions(self, state)
+		local cursorKey: MessageKey? = nil
+		for _, cursor in heartbeat.c do
+			if cursor.s == state.shard then
+				cursorKey = cursor.k
+			end
+		end
+		-- A heartbeat has no cursor for a shard that hasn't had a message yet, so its first message still needs a
+		-- key below it to be checked from if it's dropped.
+		initCheckedUpTo(state, cursorKey or heartbeat.k)
+		if cursorKey then
+			task.spawn(checkAsync, self, state, cursorKey)
+		end
 	end
 end
 
@@ -436,56 +470,56 @@ local function subscribeHeartbeatsAsync(self: NotificationReceiver)
 	)
 end
 
-local function wakeReadyWaiters(self: NotificationReceiver, isReady: boolean)
-	local waiters = self.readyWaiters
-	self.readyWaiters = {}
+local function wakeReadyWaiters(state: ShardState, isReady: boolean)
+	local waiters = state.readyWaiters
+	state.readyWaiters = {}
 	for _, waiter in waiters do
 		task.spawn(waiter, isReady)
 	end
 end
 
 -- Delayed so matches needed again soon keep the subscription.
-local function scheduleUnsubscribe(self: NotificationReceiver)
-	if self.matchConnection == nil or self.unsubscribeTimer then
+local function scheduleUnsubscribe(self: NotificationReceiver, state: ShardState)
+	if state.matchConnection == nil or state.unsubscribeTimer then
 		return
 	end
-	self.unsubscribeTimer = task.delay(MATCH_UNSUBSCRIBE_DELAY_SECONDS, function()
-		self.unsubscribeTimer = nil
-		local connection = self.matchConnection
+	state.unsubscribeTimer = task.delay(MATCH_UNSUBSCRIBE_DELAY_SECONDS, function()
+		state.unsubscribeTimer = nil
+		local connection = state.matchConnection
 		if connection then
 			connection:Disconnect()
-			self.matchConnection = nil
-			-- With no tickets left on this server, nothing pending is for it, and subscribing again picks a new key
-			-- to check from.
-			table.clear(self.pendingPartitions)
-			self.checkedUpToKey = nil
-			self.logger:Info(`unsubscribed from {NotificationUtils.getTopic(self.poolName, self.shard)}`)
+			state.matchConnection = nil
+			-- With no lobby id on the shard needing matches, nothing pending is for this server, and subscribing
+			-- again picks a new key to check from.
+			table.clear(state.pendingPartitions)
+			state.checkedUpToKey = nil
+			self.logger:Info(`unsubscribed from {NotificationUtils.getTopic(self.poolName, state.shard)}`)
 		end
 	end)
 end
 
-local function subscribeMatchesAsync(self: NotificationReceiver)
+local function subscribeMatchesAsync(self: NotificationReceiver, state: ShardState)
 	local connection = subscribeWithRetryAsync(
 		self,
-		NotificationUtils.getTopic(self.poolName, self.shard),
+		NotificationUtils.getTopic(self.poolName, state.shard),
 		function(notification: Types.MatchNotification)
-			onMatchMessage(self, notification)
+			onMatchMessage(self, state, notification)
 		end,
 		function()
-			return self.isNeeded and not self.isClosed
+			return isNeeded(state) and not self.isClosed
 		end
 	)
-	self.isSubscribing = false
+	state.isSubscribing = false
 	if connection == nil then
 		return
 	end
-	self.matchConnection = connection
+	state.matchConnection = connection
 	-- Messages from before this gen were published while matches weren't needed, so none are for this server.
 	local newestKey = self.newestKey
-	self.checkedUpToKey = if newestKey then beforeGen(newestKey) else nil
-	wakeReadyWaiters(self, true)
-	if not self.isNeeded then
-		scheduleUnsubscribe(self)
+	state.checkedUpToKey = if newestKey then beforeGen(newestKey) else nil
+	wakeReadyWaiters(state, true)
+	if not isNeeded(state) then
+		scheduleUnsubscribe(self, state)
 	end
 end
 
@@ -493,35 +527,37 @@ function NotificationReceiver.start(self: NotificationReceiver)
 	task.spawn(subscribeHeartbeatsAsync, self)
 end
 
--- Matches are only received while needed, so MessagingService quota isn't spent on a server with no tickets.
-function NotificationReceiver.setNeeded(self: NotificationReceiver, isNeeded: boolean)
-	self.isNeeded = isNeeded
+-- Matches are only received while needed, so MessagingService quota isn't spent on a shard with no tickets.
+function NotificationReceiver.setNeeded(self: NotificationReceiver, lobbyId: string, isLobbyNeeded: boolean)
+	local state = getShardState(self, lobbyId)
+	state.lobbyIds[lobbyId] = if isLobbyNeeded then true else nil :: any
 	if self.isClosed then
 		return
-	elseif not isNeeded then
-		scheduleUnsubscribe(self)
-	elseif self.unsubscribeTimer then
-		task.cancel(self.unsubscribeTimer)
-		self.unsubscribeTimer = nil
-	elseif self.matchConnection == nil and not self.isSubscribing then
-		self.isSubscribing = true
-		task.spawn(subscribeMatchesAsync, self)
+	elseif not isNeeded(state) then
+		scheduleUnsubscribe(self, state)
+	elseif state.unsubscribeTimer then
+		task.cancel(state.unsubscribeTimer)
+		state.unsubscribeTimer = nil
+	elseif state.matchConnection == nil and not state.isSubscribing then
+		state.isSubscribing = true
+		task.spawn(subscribeMatchesAsync, self, state)
 	end
 end
 
--- Waits until matches for the lobby can arrive. Call it after setNeeded(true).
-function NotificationReceiver.tryWaitUntilReadyAsync(self: NotificationReceiver): (boolean, string?)
+-- Waits until matches for lobbyId can arrive. Call it after setNeeded(lobbyId, true).
+function NotificationReceiver.tryWaitUntilReadyAsync(self: NotificationReceiver, lobbyId: string): (boolean, string?)
+	local state = getShardState(self, lobbyId)
 	if self.isClosed then
 		return false, self.subscribeError
-	elseif self.matchConnection then
+	elseif state.matchConnection then
 		return true, nil
 	end
 	local thread = coroutine.running()
-	table.insert(self.readyWaiters, thread)
+	table.insert(state.readyWaiters, thread)
 	local timeout = task.delay(SUBSCRIBE_TIMEOUT_SECONDS, function()
-		local index = table.find(self.readyWaiters, thread)
+		local index = table.find(state.readyWaiters, thread)
 		if index then
-			table.remove(self.readyWaiters, index)
+			table.remove(state.readyWaiters, index)
 			task.spawn(thread, false)
 		end
 	end)
@@ -535,19 +571,21 @@ end
 function NotificationReceiver.close(self: NotificationReceiver)
 	self.isClosed = true
 	self.subscribeError = "the pool was unregistered"
-	if self.unsubscribeTimer then
-		task.cancel(self.unsubscribeTimer)
-		self.unsubscribeTimer = nil
-	end
 	if self.heartbeatConnection then
 		self.heartbeatConnection:Disconnect()
 		self.heartbeatConnection = nil
 	end
-	if self.matchConnection then
-		self.matchConnection:Disconnect()
-		self.matchConnection = nil
+	for _, state in self.shardStates do
+		if state.unsubscribeTimer then
+			task.cancel(state.unsubscribeTimer)
+			state.unsubscribeTimer = nil
+		end
+		if state.matchConnection then
+			state.matchConnection:Disconnect()
+			state.matchConnection = nil
+		end
+		wakeReadyWaiters(state, false)
 	end
-	wakeReadyWaiters(self, false)
 	self.logger:Info("closed")
 end
 
