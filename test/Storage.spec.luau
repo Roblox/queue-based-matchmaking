@@ -65,8 +65,8 @@ describe("MatchHistory", function()
 		history:writeAsync(1, 2, { "c" }, newCursors, 2, 60)
 
 		local loaded = newHistory(cloud):loadAsync()
-		table.sort(loaded.ticketIds)
-		expect(loaded.ticketIds).toEqual({ "a", "b", "c" })
+		table.sort(loaded.closedTicketIds)
+		expect(loaded.closedTicketIds).toEqual({ "a", "b", "c" })
 		expect(loaded.cursors).toEqual(newCursors)
 		expect(loaded.ingestShardCount).toBe(2)
 	end)
@@ -85,7 +85,7 @@ describe("MatchHistory", function()
 		newHistory(cloud):writeAsync(1, 1, {}, {}, 4, 60)
 
 		local loaded = newHistory(cloud):loadAsync()
-		expect(loaded.ticketIds).toEqual({})
+		expect(loaded.closedTicketIds).toEqual({})
 		expect(loaded.ingestShardCount).toBe(4)
 	end)
 
@@ -97,7 +97,7 @@ describe("MatchHistory", function()
 		end
 		newHistory(cloud):writeAsync(1, 1, ticketIds, {}, 1, 60)
 
-		expect(#newHistory(cloud):loadAsync().ticketIds).toBe(2000)
+		expect(#newHistory(cloud):loadAsync().closedTicketIds).toBe(2000)
 	end)
 
 	it("expires entries", function()
@@ -105,7 +105,7 @@ describe("MatchHistory", function()
 		newHistory(cloud):writeAsync(1, 1, { "a" }, {}, 1, 5)
 		fakes.advance(6)
 
-		expect(newHistory(cloud):loadAsync().ticketIds).toEqual({})
+		expect(newHistory(cloud):loadAsync().closedTicketIds).toEqual({})
 	end)
 end)
 

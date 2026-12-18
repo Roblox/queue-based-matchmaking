@@ -48,6 +48,8 @@ export type Leader = typeof(setmetatable(
 		results: MatchResults.MatchResults,
 		publisher: NotificationPublisher.NotificationPublisher,
 		history: MatchHistory.MatchHistory,
+		-- Cancelled tickets whose lobby hasn't been told yet.
+		cancelledLobbyIdByTicketId: { [string]: string },
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
 		stats: Types.Stats,
@@ -91,6 +93,7 @@ function Leader.new(
 		httpService = httpService,
 		dateTime = dateTime,
 		logger = logger,
+		cancelledLobbyIdByTicketId = {},
 		isEligible = false,
 		lastLeaderSeenAtMs = nil,
 		stats = {
@@ -121,8 +124,9 @@ local function bootstrapAsync(self: Leader, era: number)
 		return self.history:loadAsync()
 	end, HISTORY_LOAD_ATTEMPTS, HISTORY_LOAD_RETRY_DELAY_SECONDS)
 	self.pool = Pool.new()
+	self.cancelledLobbyIdByTicketId = {}
 	self.ingest:reset(history.ingestShardCount)
-	for _, ticketId in history.ticketIds do
+	for _, ticketId in history.closedTicketIds do
 		self.pool:remove(ticketId, history.untilMs)
 	end
 	self.publisher:restoreCursors(history.cursors or {})
@@ -237,16 +241,34 @@ local function tryCommitAsync(
 	joins: number,
 	tickAtMs: number
 ): boolean
-	local written = self.results:writeAsync(era, gen, matches)
+	local cancelledTicketIds = {}
+	for ticketId in self.cancelledLobbyIdByTicketId do
+		table.insert(cancelledTicketIds, ticketId)
+	end
+	local written = self.results:writeAsync(era, gen, matches, cancelledTicketIds)
 	local matchedTicketIds = {}
+	local publishedCancelledTicketIds = {}
+	-- Matched or cancelled. History keeps both, so the next leader ignores a requeue of either.
+	local closedTicketIds = {}
+	local lobbyIdByTicketId: { [string]: string } = {}
 	for _, partition in written do
 		for _, match in partition.matches do
-			table.move(match.ticketIds, 1, #match.ticketIds, #matchedTicketIds + 1, matchedTicketIds)
+			for _, ticketId in match.ticketIds do
+				table.insert(matchedTicketIds, ticketId)
+				table.insert(closedTicketIds, ticketId)
+				-- validateProposal only accepts tickets in the pool.
+				lobbyIdByTicketId[ticketId] = (self.pool:getTicket(ticketId) :: Types.PoolTicket).lobbyId
+			end
+		end
+		for _, ticketId in partition.cancelled do
+			table.insert(publishedCancelledTicketIds, ticketId)
+			table.insert(closedTicketIds, ticketId)
+			lobbyIdByTicketId[ticketId] = self.cancelledLobbyIdByTicketId[ticketId]
 		end
 	end
 	updateStats(self, matchedTicketIds, joins, tickAtMs)
 	local shardCount = self.ingest:getShardCount()
-	local plan = self.publisher:plan(era, gen, written, self.pool:getTickets(), shardCount)
+	local plan = self.publisher:plan(era, gen, written, lobbyIdByTicketId, shardCount)
 	local isArchived = self.publisher:archiveAsync(plan)
 	if not holdsLease(self) then
 		return false
@@ -258,18 +280,20 @@ local function tryCommitAsync(
 	local nowMs = self.dateTime.now().UnixTimestampMillis
 	local historySeconds = math.ceil(self.options.ticketDurationSeconds)
 	for _, ticketId in matchedTicketIds do
-		-- validateProposal only accepts tickets in the pool.
 		local ticket = (self.pool:getTicket(ticketId) :: Types.PoolTicket).ticket
 		local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
 		self.pool:remove(ticketId, expiresAtMs)
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
+	end
+	for _, ticketId in publishedCancelledTicketIds do
+		self.cancelledLobbyIdByTicketId[ticketId] = nil
 	end
 	local results = Utils.runAllAsync({
 		function()
 			self.publisher:publishAsync(plan)
 		end,
 		function()
-			self.history:writeAsync(era, gen, matchedTicketIds, plan.cursors, shardCount, historySeconds)
+			self.history:writeAsync(era, gen, closedTicketIds, plan.cursors, shardCount, historySeconds)
 		end,
 	})
 	for _, result in results do
@@ -278,6 +302,16 @@ local function tryCommitAsync(
 		end
 	end
 	return true
+end
+
+local function removeTicket(self: Leader, removal: Types.TicketRemoval)
+	if not removal.b then
+		self.pool:remove(removal.r, removal.e)
+	elseif not self.pool:isTombstoned(removal.r) then
+		-- A ticket that already matched stays matched.
+		self.pool:remove(removal.r, removal.e)
+		self.cancelledLobbyIdByTicketId[removal.r] = removal.o
+	end
 end
 
 -- Returns how many new tickets joined, not counting requeues.
@@ -292,8 +326,12 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 			for _, ticket in event.a do
 				self.pool:add({ ticket = ticket, lobbyId = event.o }, nowMs)
 			end
+		elseif event.t == "TicketRemovalBatch" then
+			for _, ticketId in event.r do
+				removeTicket(self, { t = "TicketRemoval", r = ticketId, e = event.e, o = event.o, b = true })
+			end
 		else
-			self.pool:remove(event.r, event.e)
+			removeTicket(self, event)
 		end
 	end
 	self.pool:expireTickets(nowMs)

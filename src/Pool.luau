@@ -20,8 +20,8 @@
 -- SOFTWARE.
 
 --[[
-	The pool keeps a removed ticket's id until the ticket would have expired, so an add that arrives after
-	its removal is ignored.
+	The pool keeps a removed ticket's id until the ticket would have expired, so an add or a second removal that
+	arrives after its removal is ignored.
 --]]
 
 local Types = require(script.Parent.Types)
@@ -69,6 +69,10 @@ function Pool.remove(self: Pool, ticketId: string, expiresAtMs: number): Types.P
 	self.ticketById[ticketId] = nil
 	self.tombstoneUntilMsByTicketId[ticketId] = expiresAtMs
 	return poolTicket
+end
+
+function Pool.isTombstoned(self: Pool, ticketId: string): boolean
+	return self.tombstoneUntilMsByTicketId[ticketId] ~= nil
 end
 
 function Pool.getTicket(self: Pool, ticketId: string): Types.PoolTicket?

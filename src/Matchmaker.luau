@@ -65,10 +65,6 @@ local function handleTicketsUpdated(self: Matchmaker, live: { Types.Ticket })
 	updateSubscription(self)
 end
 
-local function handleMatch(self: Matchmaker, match: Types.Match)
-	self.lobby:applyMatch(match)
-end
-
 local function handleMatchNotification(self: Matchmaker, notification: Types.MatchNotification, isNewest: boolean)
 	if isNewest then
 		self.leader:observeMatchNotification()
@@ -150,7 +146,10 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 	)
 	local receiver = NotificationReceiver.new(poolName, jobId, {
 		onMatch = function(match)
-			handleMatch(matchmaker, match)
+			lobby:applyMatch(match)
+		end,
+		onCancelled = function(ticketId)
+			lobby:applyCancellation(ticketId)
 		end,
 		onMatchNotification = function(notification, isNewest)
 			handleMatchNotification(matchmaker, notification, isNewest)
@@ -236,8 +235,11 @@ function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }): T
 	return result
 end
 
-function Matchmaker.removeFromPoolAsync(self: Matchmaker, ticketId: string): boolean
-	return self.lobby:removeFromPoolAsync(ticketId)
+function Matchmaker.removeFromPoolAsync(self: Matchmaker, ticketId: string)
+	local ok, err: any = pcall(self.lobby.removeFromPoolAsync, self.lobby, ticketId)
+	if not ok then
+		error(err, 2)
+	end
 end
 
 function Matchmaker.getStats(self: Matchmaker): Types.Stats?
@@ -251,12 +253,13 @@ function Matchmaker.unregisterAsync(self: Matchmaker)
 	end
 end
 
--- Bound to close so every pool releases leadership before the server shuts down. Tickets are left to the game.
-local function unregisterAllAsync()
+-- Bound to close so every pool releases leadership before the server shuts down. Tickets are left to the game, so
+-- the pools keep running.
+local function releaseLeadershipAsync()
 	local tasks = {}
 	for _, matchmaker in matchmakerByPoolName do
 		table.insert(tasks, function()
-			matchmaker:unregisterAsync()
+			matchmaker.leader:closeAsync()
 		end)
 	end
 	Utils.runAllAsync(tasks)
@@ -278,7 +281,7 @@ function Matchmaker.registerAsync(
 	matchmakerByPoolName[poolName] = matchmaker
 	if not isBoundToClose then
 		isBoundToClose = true
-		services.game:BindToClose(unregisterAllAsync)
+		services.game:BindToClose(releaseLeadershipAsync)
 	end
 	start(matchmaker)
 	return matchmaker :: any

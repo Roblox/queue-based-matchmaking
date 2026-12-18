@@ -37,14 +37,14 @@ MatchHistory.__index = MatchHistory
 
 -- Stored in MemoryStore, so keys are one letter.
 type HistoryEntry = {
-	m: { string }, -- matched ticket ids
+	t: { string }, -- closedTicketIds: matched or cancelled
 	c: { Types.ShardCursor }?, -- cursors
 	i: number?, -- ingestShardCount
-	u: number, -- untilMs: when the last of the matched tickets expires
+	u: number, -- untilMs: when the last of the closed tickets expires
 }
 
 export type History = {
-	ticketIds: { string },
+	closedTicketIds: { string },
 	-- When the last loaded ticket expires.
 	untilMs: number,
 	cursors: { Types.ShardCursor }?,
@@ -80,32 +80,32 @@ end
 
 local function pack(
 	self: MatchHistory,
-	ticketIds: { string },
+	closedTicketIds: { string },
 	cursors: { Types.ShardCursor },
 	ingestShardCount: number,
 	untilMs: number
 ): { HistoryEntry }
-	local entry: HistoryEntry = { m = {}, u = untilMs }
+	local entry: HistoryEntry = { t = {}, u = untilMs }
 	local entries: { HistoryEntry } = { entry }
 	local bytes = Utils.getJsonBytes(entry, self.httpService)
-	for _, ticketId in ticketIds do
+	for _, ticketId in closedTicketIds do
 		local idBytes = Utils.getJsonBytes({ ticketId }, self.httpService) - 1
 		if bytes + idBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
-			entry = { m = {}, u = untilMs } :: HistoryEntry
+			entry = { t = {}, u = untilMs } :: HistoryEntry
 			table.insert(entries, entry)
 			bytes = Utils.getJsonBytes(entry, self.httpService)
 		end
-		table.insert(entry.m, ticketId)
+		table.insert(entry.t, ticketId)
 		bytes += idBytes
 	end
 	local last: HistoryEntry = {
-		m = entry.m,
+		t = entry.t,
 		c = if #cursors > 0 then cursors else nil,
 		i = ingestShardCount,
 		u = untilMs,
 	}
 	if Utils.getJsonBytes(last, self.httpService) > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
-		last.m = {}
+		last.t = {}
 		table.insert(entries, last)
 	else
 		entries[#entries] = last
@@ -117,18 +117,18 @@ function MatchHistory.writeAsync(
 	self: MatchHistory,
 	era: number,
 	gen: number,
-	ticketIds: { string },
+	closedTicketIds: { string },
 	cursors: { Types.ShardCursor },
 	ingestShardCount: number,
 	expirationSeconds: number
 )
-	-- Cursors only move when something matched, so this tick has nothing new to record.
-	if #ticketIds == 0 and ingestShardCount == self.lastIngestShardCount then
+	-- Cursors only move when a ticket closed, so this tick has nothing new to record.
+	if #closedTicketIds == 0 and ingestShardCount == self.lastIngestShardCount then
 		return
 	end
 	local untilMs = self.dateTime.now().UnixTimestampMillis + expirationSeconds * 1000
 	local tasks = {}
-	for entryNumber, entry in pack(self, ticketIds, cursors, ingestShardCount, untilMs) do
+	for entryNumber, entry in pack(self, closedTicketIds, cursors, ingestShardCount, untilMs) do
 		local key = getEntryKey(era, gen, entryNumber)
 		table.insert(tasks, function()
 			self.map:SetAsync(key, entry, expirationSeconds)
@@ -148,7 +148,7 @@ function MatchHistory.writeAsync(
 end
 
 function MatchHistory.loadAsync(self: MatchHistory): History
-	local ticketIds = {}
+	local closedTicketIds = {}
 	local untilMs = 0
 	local cursors: { Types.ShardCursor }? = nil
 	local ingestShardCount: number? = nil
@@ -157,7 +157,7 @@ function MatchHistory.loadAsync(self: MatchHistory): History
 		local items = self.map:GetRangeAsync(Enum.SortDirection.Descending, MAX_ITEMS_PER_RANGE, nil, upper)
 		for _, item in items do
 			local entry: HistoryEntry = item.value
-			table.move(entry.m, 1, #entry.m, #ticketIds + 1, ticketIds)
+			table.move(entry.t, 1, #entry.t, #closedTicketIds + 1, closedTicketIds)
 			untilMs = math.max(untilMs, entry.u)
 			if cursors == nil and entry.c then
 				cursors = entry.c
@@ -175,7 +175,12 @@ function MatchHistory.loadAsync(self: MatchHistory): History
 		local oldest = items[#items]
 		upper = { key = oldest.key }
 	end
-	return { ticketIds = ticketIds, untilMs = untilMs, cursors = cursors, ingestShardCount = ingestShardCount }
+	return {
+		closedTicketIds = closedTicketIds,
+		untilMs = untilMs,
+		cursors = cursors,
+		ingestShardCount = ingestShardCount,
+	}
 end
 
 return MatchHistory

@@ -75,7 +75,7 @@ describe("Ingest", function()
 	it("drops events once the tickets they name expire", function()
 		local ingest = newIngest(fakes.newCloud())
 		ingest:addAsync(1, ticketAdd("t"), 60)
-		ingest:addAsync(1, { t = "TicketRemoval", r = "t", e = os.clock() * 1000 + 60000 }, 60)
+		ingest:addAsync(1, { t = "TicketRemoval", r = "t", e = os.clock() * 1000 + 60000, o = "a", b = false }, 60)
 		fakes.advance(61)
 
 		expect(ingest:drainAsync(1, 0)).toEqual({})

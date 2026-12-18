@@ -78,18 +78,28 @@ local function newLeader(cloud, warnings)
 	)
 	local leader = {}
 	-- matches is a list of { matchId, lobbyId }, one ticket each. Each tick is followed by a heartbeat.
-	function leader.publishTick(gen: number, matches: { { matchId: string, lobbyId: string } })
+	-- cancelled is a list of { ticketId, lobbyId }.
+	function leader.publishTick(
+		gen: number,
+		matches: { { matchId: string, lobbyId: string } },
+		cancelled: { { ticketId: string, lobbyId: string } }?
+	)
+		local tickCancelled: { { ticketId: string, lobbyId: string } } = cancelled or {}
 		local call = fakes.spawn(function()
-			local ticketById: { [string]: Types.PoolTicket }, tickMatches = {}, {}
+			local lobbyIdByTicketId: { [string]: string }, tickMatches = {}, {}
 			for _, match in matches do
 				local ticketId = `ticket-{match.matchId}`
-				local ticket = { id = ticketId, createdAtMs = 0, durationSeconds = 300, data = {} }
-				ticketById[ticketId] = { ticket = ticket, lobbyId = match.lobbyId }
+				lobbyIdByTicketId[ticketId] = match.lobbyId
 				table.insert(tickMatches, { matchId = match.matchId, ticketIds = { ticketId }, matchData = {} })
 			end
-			local partitions = results:writeAsync(ERA, gen, tickMatches)
+			local cancelledTicketIds = {}
+			for _, ticket in tickCancelled do
+				lobbyIdByTicketId[ticket.ticketId] = ticket.lobbyId
+				table.insert(cancelledTicketIds, ticket.ticketId)
+			end
+			local partitions = results:writeAsync(ERA, gen, tickMatches, cancelledTicketIds)
 			local stats = { lobbyCount = gen, ticketCount = 0 }
-			local plan = publisher:plan(ERA, gen, partitions, ticketById, 1)
+			local plan = publisher:plan(ERA, gen, partitions, lobbyIdByTicketId, 1)
 			publisher:archiveAsync(plan)
 			publisher:publishAsync(plan)
 			publisher:publishHeartbeatAsync(ERA, gen, stats, 1)
@@ -102,7 +112,7 @@ end
 
 -- A lobby server's side for lobbyId. Counts how many times each match id arrives.
 local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
-	local received = { matchIds = {} :: { [string]: number } }
+	local received = { matchIds = {} :: { [string]: number }, cancelledTicketIds = {} :: { string } }
 	local logger = newLogger(warnings, infos)
 	local receiver = NotificationReceiver.new(
 		"pool",
@@ -110,6 +120,9 @@ local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 		{
 			onMatch = function(match)
 				received.matchIds[match.matchId] = (received.matchIds[match.matchId] or 0) + 1
+			end,
+			onCancelled = function(ticketId)
+				table.insert(received.cancelledTicketIds, ticketId)
 			end,
 			onMatchNotification = function() end,
 			onHeartbeat = function() end,
@@ -167,6 +180,16 @@ describe("Notifications", function()
 		-- An earlier message's bloom can falsely name the same partition, and the lobby ignores a match it already
 		-- applied, so the match can arrive more than once.
 		expect(received.matchIds.mine).toBeGreaterThanOrEqual(1)
+		expect(warnings).toEqual({})
+	end)
+
+	it("delivers a cancelled ticket's id to the lobby holding the ticket", function()
+		local cloud, warnings = fakes.newCloud(), {}
+		local received = newReceiver(cloud, warnings, "a")
+
+		newLeader(cloud, warnings).publishTick(1, {}, { { ticketId = "t", lobbyId = "a" } })
+
+		expect(received.cancelledTicketIds).toEqual({ "t" })
 		expect(warnings).toEqual({})
 	end)
 

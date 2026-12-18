@@ -51,8 +51,8 @@ describe("MatchResults", function()
 	-- Reads back every partition writeAsync reports as written.
 	local function readBack(results, written)
 		local matchIds = {}
-		for _, partition in written do
-			for _, match in results:getPartitionAsync(1, 1, partition.partitionNumber) do
+		for partitionNumber in written do
+			for _, match in results:getPartitionAsync(1, 1, partitionNumber).matches do
 				table.insert(matchIds, match.matchId)
 			end
 		end
@@ -70,7 +70,7 @@ describe("MatchResults", function()
 		end
 		table.sort(expected)
 
-		local matchIds = readBack(results, results:writeAsync(1, 1, matches))
+		local matchIds = readBack(results, results:writeAsync(1, 1, matches, {}))
 		expect(matchIds).toEqual(expected)
 		expect(warnings).toEqual({})
 	end)
@@ -94,7 +94,7 @@ describe("MatchResults", function()
 		table.insert(expected, "match-121")
 		table.sort(expected)
 
-		local written = results:writeAsync(1, 1, matches)
+		local written = results:writeAsync(1, 1, matches, {})
 		for _, partition in written do
 			local ticketCount = 0
 			for _, match in partition.matches do
@@ -110,14 +110,26 @@ describe("MatchResults", function()
 		local warnings = {}
 		local results = newResults(warnings)
 
-		local matchIds = readBack(results, results:writeAsync(1, 1, { newMatch(1, 40 * 1024), newMatch(2, 10) }))
+		local matchIds = readBack(results, results:writeAsync(1, 1, { newMatch(1, 40 * 1024), newMatch(2, 10) }, {}))
 		expect(matchIds).toEqual({ "match-2" })
 		expect(warnings).toEqual({ "dropping match match-1: it doesn't fit in one 32KB partition" })
 	end)
 
+	it("stores cancelled ticket ids with the matches, and on their own", function()
+		local results = newResults({})
+
+		local written = results:writeAsync(1, 1, { newMatch(1, 10) }, { "cancelled" })
+		expect(#written).toBe(1)
+		expect((results:getPartitionAsync(1, 1, 1) :: any).cancelled).toEqual({ "cancelled" })
+		expect(readBack(results, written)).toEqual({ "match-1" })
+
+		results:writeAsync(1, 2, {}, { "cancelled" })
+		expect(results:getPartitionAsync(1, 2, 1)).toEqual({ matches = {}, cancelled = { "cancelled" } })
+	end)
+
 	it("returns nil for a partition that isn't stored", function()
 		local results = newResults({})
-		results:writeAsync(1, 1, { newMatch(1, 10) })
+		results:writeAsync(1, 1, { newMatch(1, 10) }, {})
 
 		expect(results:getPartitionAsync(1, 1, 2)).toBeNil()
 		expect(results:getPartitionAsync(1, 2, 1)).toBeNil()

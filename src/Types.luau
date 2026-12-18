@@ -74,7 +74,7 @@ export type Stats = {
 
 export type Matchmaker = {
 	addToPoolAsync: (self: Matchmaker, data: { [string]: any }) -> Ticket,
-	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> boolean,
+	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> (),
 	getStats: (self: Matchmaker) -> Stats?,
 	unregisterAsync: (self: Matchmaker) -> (),
 }
@@ -104,7 +104,7 @@ export type MatchNotification = {
 	f: number, -- firstPartition
 	l: number, -- lastPartition
 	i: number, -- ingestShardCount
-	-- bloom: Base64 bloom filter of "{lobbyId}/{partitionNumber}" for each lobby with a match in that partition.
+	-- bloom: Base64 bloom filter of "{lobbyId}/{partitionNumber}" for each lobby with a ticket in that partition.
 	b: string,
 }
 
@@ -138,14 +138,24 @@ export type TicketRemoval = {
 	r: string, -- ticketId
 	-- expiresAtMs: when the removed ticket expires, so the removal outlives the ticket's add.
 	e: number,
+	o: string, -- lobbyId
+	b: boolean, -- shouldBroadcast: whether the leader publishes the removal to the lobby
 }
 
-export type IngestEvent = TicketAdd | TicketAddBatch | TicketRemoval
+-- Requeues a server's pending cancellations for a new leader.
+export type TicketRemovalBatch = {
+	t: "TicketRemovalBatch", -- type
+	r: { string }, -- ticketIds
+	e: number, -- expiresAtMs: when the last of the removed tickets expires
+	o: string, -- lobbyId
+}
 
--- A chunk of a tick's matches that fits in one MemoryStore value.
+export type IngestEvent = TicketAdd | TicketAddBatch | TicketRemoval | TicketRemovalBatch
+
+-- A chunk of a tick's matches and cancelled tickets that fits in one MemoryStore value.
 export type Partition = {
-	partitionNumber: number,
 	matches: { Match },
+	cancelled: { string }, -- ticket ids
 }
 
 return {}

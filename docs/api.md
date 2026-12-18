@@ -82,26 +82,18 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 <a id="removefrompoolasync"></a>
 
 <details>
- <summary><code><b>matchmaker:removeFromPoolAsync</b>(ticketId: string): boolean</code></summary>
+ <summary><code><b>matchmaker:removeFromPoolAsync</b>(ticketId: string): ()</code></summary>
  <br>
 
-> Cancels a waiting ticket that this server added and returns `true`. Before the call returns, this server runs `onTicketFailed` with `"Removed"`.
+> Requests to cancel a waiting ticket that this server added. Once the ticket is cancelled, this server runs `onTicketFailed` with `"Removed"`. If the ticket has already matched, this server runs `onMatchFound` instead.
 >
-> Returns `false` and does nothing if this server has no waiting ticket with `ticketId`, such as when the ticket already matched, expired, or belongs to another server.
->
-> The module can process a removal after the ticket already matched. In that case, this server skips `onMatchFound` for that ticket, and the other servers in the match continue without that ticket's players.
->
-> If sending the removal fails, `removeFromPoolAsync` throws and the ticket stays in the pool.
+> Throws if this server has no waiting ticket with `ticketId`, or if sending the removal fails.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
 > | `ticketId` | `string` | ID of the waiting ticket to cancel. |
-
-**Returns**
-
-> `boolean`
 
 </details>
 
@@ -125,12 +117,12 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
  <summary><code><b>matchmaker:unregisterAsync</b>(): ()</code></summary>
  <br>
 
-> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. Matchmakers close automatically when the server shuts down.
+> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. When the server shuts down, matchmakers stop leading the pool but keep running.
 >
 > After you call `unregisterAsync`:
 >
 > - This server's tickets stay in the pool, and this server stops running `onMatchFound` and `"Expired"` `onTicketFailed` callbacks.
-> - `addToPoolAsync` throws. `removeFromPoolAsync` still cancels waiting tickets that this server added and runs `onTicketFailed` with `"Removed"`.
+> - `addToPoolAsync` throws. `removeFromPoolAsync` still cancels waiting tickets that this server added, but doesn't run `onTicketFailed`.
 
 </details>
 
