@@ -322,7 +322,7 @@ local function generateId(self: Lobby, byteCount: number): string
 	return buffer.tostring(self.encodingService:Base64Encode(bytes))
 end
 
-local function createTicketAsync(self: Lobby, ticket: Types.Ticket): Types.Ticket
+local function addTicketAsync(self: Lobby, ticket: Types.Ticket): Types.Ticket
 	if self.isClosed then
 		error("the pool was unregistered while the ticket was being added", 0)
 	end
@@ -397,7 +397,7 @@ function Lobby.addToPoolAsync(
 		playerData,
 		self.httpService
 	)
-	return createTicketAsync(self, ticket)
+	return addTicketAsync(self, ticket)
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)
