@@ -56,7 +56,11 @@ function MatchLookup.writeAsync(self: MatchLookup, match: Types.Match)
 end
 
 function MatchLookup.getMatchAsync(self: MatchLookup, matchId: string): Types.Match
-	local match = cachedMatchById[matchId] or getLookupMap(self):GetAsync(matchId)
+	local cachedMatch = cachedMatchById[matchId]
+	if cachedMatch then
+		return cachedMatch
+	end
+	local match = getLookupMap(self):GetAsync(matchId)
 	if match == nil then
 		error(`match {matchId} not found`)
 	end
