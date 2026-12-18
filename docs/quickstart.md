@@ -35,9 +35,9 @@ local function matchFunction(live)
 end
 
 -- Callback that fires whenever a match is found for a ticket on this server
-local function onMatchFound(ticket, match)
+local function onMatchFound(matchId, ticket)
 	-- TODO: teleport to reserved server. Added in Step 4 below
-	print("found match", match.matchId, "for ticket", ticket.id)
+	print("found match", matchId, "for ticket", ticket.id)
 end
 
 -- Callback whenever a ticket fails and will no longer attempt to be matched (expired, removed)
@@ -146,12 +146,12 @@ end
 
 ## 4. Teleport matched players to a reserved server
 
-After validating match proposals, the matchmaker will record the matches and fire `onMatchFound` callbacks on each of the servers that submitted tickets. We'll hook into these callbacks to teleport players to a reserved server for the match. Since `match.matchId` is a GUID, we can directly use that as the reserved server ID. Replace the `onMatchFound` we defined earlier.
+After validating match proposals, the matchmaker will record the matches and fire `onMatchFound` callbacks on each of the servers that submitted tickets. We'll hook into these callbacks to teleport players to a reserved server for the match. Since `matchId` is a GUID, we can directly use that as the reserved server ID. Replace the `onMatchFound` we defined earlier.
 
 ```lua
 local ARENA_PLACE_ID = 1234567890
 
-local function onMatchFound(ticket, match)
+local function onMatchFound(matchId, ticket)
 	-- Get the players in the ticket
 	local matchedPlayers = {}
 	for _, id in ticket.playerIds do
@@ -160,7 +160,7 @@ local function onMatchFound(ticket, match)
 
 	-- Teleport them to a reserved server, using the Match ID as the reserved server's PrivateServerId
 	local tpOptions = Instance.new("TeleportOptions")
-	tpOptions.ReservedServerId = match.matchId
+	tpOptions.ReservedServerId = matchId
 	TeleportService:TeleportAsync(ARENA_PLACE_ID, matchedPlayers, tpOptions)
 end
 ```

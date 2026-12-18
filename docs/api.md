@@ -65,14 +65,14 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 > Creates a [`Ticket`](#ticket) in the pool for `players` with `data` and returns it.
 >
-> Throws if `players` is not an array of 1 to 50 players, if `data` is not a JSON-serializable table, if `data` exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
+> Throws if `players` is not an array of players, if `data` is not a JSON-serializable table, if `players` and `data` together exceed 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
-> | `players` | `{ Player }` | The 1 to 50 players the ticket is for. |
-> | `data` | `{ [string]: any }` | JSON-serializable table, at most 31 KB as JSON. |
+> | `players` | `{ Player }` | The players the ticket is for. Can be empty. |
+> | `data` | `{ [string]: any }` | JSON-serializable table. At most 31 KB as JSON, together with the players' UserIds. |
 
 **Returns**
 
@@ -142,7 +142,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > | Field | Type | Default | Description |
 > | --- | --- | --- | --- |
 > | `matchFunction` | [`MatchFunction`](#matchfunction) | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
-> | `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket that this server added to the match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
+> | `onMatchFound` | `(matchId: string, ticket: Ticket) -> ()` | none | Runs once for each ticket that this server added to the match. Call [`getMatchAsync`](#getmatchasync) with `matchId` to read the match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
 > | `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket that this server added leaves the pool without a match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
 > | `tickIntervalSeconds` | `number` | `2` | Seconds from the start of one tick to the start of the next. If a tick takes longer, the next one starts right away. Must be greater than 0 and at most 60. |
 > | `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be greater than 0 and at most 2147482. |
@@ -227,7 +227,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > }
 > ```
 >
-> The module creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`. Matches passed to `onMatchFound` are immutable.
+> The module creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`. Matches are immutable.
 
 </details>
 

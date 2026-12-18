@@ -30,8 +30,6 @@ local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
 local TICKET_ID_BYTES = 8
--- Keeps a ticket with the largest data within one MemoryStore value.
-local MAX_TICKET_PLAYERS = 50
 local MAX_TICKET_DATA_BYTES = 31 * 1024
 
 local Lobby = {}
@@ -394,38 +392,38 @@ function Lobby.hasTickets(self: Lobby): boolean
 end
 
 -- Decoding gives the ticket a copy in the same form other servers will see.
-local function copyData(self: Lobby, data: any): { [string]: any }
+local function copyData(self: Lobby, data: any, playerIds: { number }): { [string]: any }
 	if type(data) ~= "table" then
 		error("data must be a table", 0)
 	end
 	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, data)
 	if not ok then
 		error(`data must be JSON-serializable: {json}`, 0)
-	elseif #json > MAX_TICKET_DATA_BYTES then
-		error(`data must be at most {MAX_TICKET_DATA_BYTES} bytes as JSON, got {#json}`, 0)
+	end
+	-- The player ids share the ticket's MemoryStore value with the data.
+	local bytes = #json + Utils.getJsonBytes(playerIds, self.httpService)
+	if bytes > MAX_TICKET_DATA_BYTES then
+		error(`players and data must be at most {MAX_TICKET_DATA_BYTES} bytes as JSON, got {bytes}`, 0)
 	end
 	return self.httpService:JSONDecode(json)
 end
 
-local function getPlayerIds(players: any): { number }
-	if type(players) ~= "table" or #players == 0 or #players > MAX_TICKET_PLAYERS then
-		error(`players must be an array of 1 to {MAX_TICKET_PLAYERS} Players`, 0)
-	end
+-- Errors for anything that isn't an array of Players.
+local function getPlayerIds(players: { Player }): { number }
 	local playerIds = table.create(#players)
 	for i, player in players do
-		local ok, userId = pcall(function()
-			return player.UserId
-		end)
-		if not ok or type(userId) ~= "number" then
-			error(`players must be an array of 1 to {MAX_TICKET_PLAYERS} Players`, 0)
-		end
-		playerIds[i] = userId
+		playerIds[i] = player.UserId
+		assert(type(playerIds[i]) == "number", "not a Player")
 	end
 	return playerIds
 end
 
 function Lobby.addToPoolAsync(self: Lobby, players: { Player }, data: { [string]: any }): Types.Ticket
-	return createTicketAsync(self, getPlayerIds(players), copyData(self, data))
+	local ok, playerIds = pcall(getPlayerIds, players)
+	if not ok then
+		error("players must be an array of Players", 0)
+	end
+	return createTicketAsync(self, playerIds, copyData(self, data, playerIds))
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)
@@ -449,7 +447,7 @@ function Lobby.applyMatch(self: Lobby, match: Types.Match)
 		local onMatchFound = self.options.onMatchFound
 		if onMatchFound then
 			for _, ticket in ticketsInLobby do
-				spawnUserCallback(self, "onMatchFound", onMatchFound, ticket, match)
+				spawnUserCallback(self, "onMatchFound", onMatchFound, match.matchId, ticket)
 			end
 		end
 	end)
