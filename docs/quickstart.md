@@ -75,10 +75,12 @@ end
 
 -- Called to add players to a pool, for example after a player selects a game mode from a menu in the Lobby
 local function queuePlayers(players: { Player })
-	-- Compute the average skill for the players
+	-- Compute the average skill for the players, and keep each player's own skill
 	local totalSkill = 0
+	local playerData = {}
 	for _, player in players do
 		totalSkill += getSkill(player)
+		playerData[player] = { skill = getSkill(player) }
 	end
 	local avgSkill = totalSkill / #players
 
@@ -87,7 +89,7 @@ local function queuePlayers(players: { Player })
 		numPlayers = #players,
 		skill = avgSkill,
 	}
-	matchmaker:addToPoolAsync(players, ticketData)
+	matchmaker:addToPoolAsync(ticketData, playerData)
 end
 ```
 
@@ -154,7 +156,7 @@ local ARENA_PLACE_ID = 1234567890
 local function onMatchFound(matchId, ticket)
 	-- Get the players in the ticket
 	local matchedPlayers = {}
-	for _, id in ticket.playerIds do
+	for id in ticket.playerData do
 		table.insert(matchedPlayers, Players:GetPlayerByUserId(id))
 	end
 

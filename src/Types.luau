@@ -23,8 +23,17 @@ export type Ticket = {
 	id: string,
 	createdAtMs: number,
 	durationSeconds: number,
-	playerIds: { number },
 	data: { [string]: any },
+	playerData: { [number]: { [string]: any } }, -- by UserId
+}
+
+-- A ticket as MemoryStore holds it. Dictionary keys must be strings there, so playerData is keyed by tostring(UserId).
+export type StoredTicket = {
+	id: string,
+	createdAtMs: number,
+	durationSeconds: number,
+	data: { [string]: any },
+	playerData: { [string]: { [string]: any } },
 }
 
 export type PoolTicket = {
@@ -74,7 +83,11 @@ export type Stats = {
 }
 
 export type Matchmaker = {
-	addToPoolAsync: (self: Matchmaker, players: { Player }, data: { [string]: any }) -> Ticket,
+	addToPoolAsync: (
+		self: Matchmaker,
+		data: { [string]: any },
+		playerData: { [Player]: { [string]: any } }
+	) -> Ticket,
 	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> (),
 	getStats: (self: Matchmaker) -> Stats?,
 	unregisterAsync: (self: Matchmaker) -> (),
@@ -123,14 +136,14 @@ export type Heartbeat = {
 
 export type TicketAdd = {
 	t: "TicketAdd", -- type
-	a: Ticket, -- ticket
+	a: StoredTicket, -- ticket
 	o: string, -- lobbyId
 }
 
 -- Requeues a server's tickets for a new leader.
 export type TicketAddBatch = {
 	t: "TicketAddBatch", -- type
-	a: { Ticket }, -- tickets
+	a: { StoredTicket }, -- tickets
 	o: string, -- lobbyId
 }
 
