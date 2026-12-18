@@ -60,19 +60,19 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 <a id="addtopoolasync"></a>
 
 <details>
- <summary><code><b>matchmaker:addToPoolAsync</b>(data: { [string]: any }, playerData: { [Player]: { [string]: any } }): Ticket</code></summary>
+ <summary><code><b>matchmaker:addToPoolAsync</b>(ticketData: { [string]: any }, playerData: { [Player]: { [string]: any } }): Ticket</code></summary>
  <br>
 
-> Creates a [`Ticket`](#ticket) in the pool with `data` and `playerData` and returns it.
+> Creates a [`Ticket`](#ticket) in the pool with `ticketData` and `playerData` and returns it.
 >
-> Throws if `data` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `Player`, if `data` and `playerData` together exceed 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
+> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `Player`, if `ticketData` and `playerData` together exceed 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
-> | `data` | `{ [string]: any }` | JSON-serializable table for the ticket as a whole. |
-> | `playerData` | `{ [Player]: { [string]: any } }` | A JSON-serializable table for each player on the ticket. Can be empty. At most 31 KB as JSON together with `data`. |
+> | `ticketData` | `{ [string]: any }` | JSON-serializable table for the ticket as a whole. |
+> | `playerData` | `{ [Player]: { [string]: any } }` | A JSON-serializable table for each player on the ticket. Can be empty. At most 31 KB as JSON together with `ticketData`. |
 
 **Returns**
 
@@ -189,7 +189,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > 	id: string, -- A Base64-encoded 8-byte random ID.
 > 	createdAtMs: number, -- Unix timestamp in milliseconds when the ticket was created.
 > 	durationSeconds: number, -- The ticketDurationSeconds it was added with.
-> 	data: { [string]: any }, -- Developer-defined data passed to addToPoolAsync.
+> 	data: { [string]: any }, -- The ticketData passed to addToPoolAsync.
 > 	playerData: { [number]: { [string]: any } }, -- Each player's data passed to addToPoolAsync, by UserId.
 > }
 > ```

@@ -45,7 +45,7 @@ end
 local function ticketAdd(id: string): Types.TicketAdd
 	return {
 		t = "TicketAdd",
-		a = { id = id, createdAtMs = os.clock() * 1000, durationSeconds = 60, data = {}, playerData = {} },
+		a = { i = id, c = os.clock() * 1000, s = 60, d = {}, p = {} },
 		o = "a",
 	}
 end
@@ -67,7 +67,7 @@ describe("Ingest", function()
 
 		local drained = ingest:drainAsync(1, 0)
 		expect(#drained).toBe(1)
-		expect((drained[1] :: Types.TicketAdd).a.id).toBe("t1")
+		expect((drained[1] :: Types.TicketAdd).a.i).toBe("t1")
 		expect(ingest:drainAsync(1, 1000)).toEqual({})
 		expect(#ingest:drainAsync(2, 2000)).toBe(1)
 	end)

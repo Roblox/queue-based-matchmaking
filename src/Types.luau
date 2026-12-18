@@ -27,13 +27,13 @@ export type Ticket = {
 	playerData: { [number]: { [string]: any } }, -- by UserId
 }
 
--- A ticket as MemoryStore holds it. Dictionary keys must be strings there, so playerData is keyed by tostring(UserId).
-export type StoredTicket = {
-	id: string,
-	createdAtMs: number,
-	durationSeconds: number,
-	data: { [string]: any },
-	playerData: { [string]: { [string]: any } },
+-- A ticket as it is sent between servers, with playerData keyed by tostring(UserId). See Ticket.luau.
+export type JsonEncodableTicket = {
+	i: string, -- id
+	c: number, -- createdAtMs
+	s: number, -- durationSeconds
+	d: { [string]: any }, -- data
+	p: { [string]: { [string]: any } }, -- playerData, by tostring(UserId)
 }
 
 export type PoolTicket = {
@@ -85,7 +85,7 @@ export type Stats = {
 export type Matchmaker = {
 	addToPoolAsync: (
 		self: Matchmaker,
-		data: { [string]: any },
+		ticketData: { [string]: any },
 		playerData: { [Player]: { [string]: any } }
 	) -> Ticket,
 	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> (),
@@ -136,14 +136,14 @@ export type Heartbeat = {
 
 export type TicketAdd = {
 	t: "TicketAdd", -- type
-	a: StoredTicket, -- ticket
+	a: JsonEncodableTicket, -- ticket
 	o: string, -- lobbyId
 }
 
 -- Requeues a server's tickets for a new leader.
 export type TicketAddBatch = {
 	t: "TicketAddBatch", -- type
-	a: { StoredTicket }, -- tickets
+	a: { JsonEncodableTicket }, -- tickets
 	o: string, -- lobbyId
 }
 

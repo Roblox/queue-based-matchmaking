@@ -64,10 +64,10 @@ local function receivedByLeader(cloud)
 	local originByTicketId = {}
 	for _, event in ingest:drainAsync(1, 0) do
 		if event.t == "TicketAdd" then
-			originByTicketId[event.a.id] = event.o
+			originByTicketId[event.a.i] = event.o
 		elseif event.t == "TicketAddBatch" then
 			for _, ticket in event.a do
-				originByTicketId[ticket.id] = event.o
+				originByTicketId[ticket.i] = event.o
 			end
 		end
 	end
@@ -135,7 +135,7 @@ describe("Lobby", function()
 				{ padding = string.rep("x", 20 * 1024) },
 				{ [alice] = { padding = string.rep("x", 12 * 1024) } }
 			)
-		end).toThrow("data and playerData must be at most")
+		end).toThrow("ticketData and playerData must be at most")
 	end)
 
 	it("rejects ticket data that is not a small JSON table", function()
@@ -145,19 +145,19 @@ describe("Lobby", function()
 		for _, data in notTables do
 			expect(function()
 				lobby:addToPoolAsync(data, {})
-			end).toThrow("data must be a table")
+			end).toThrow("ticketData must be a table")
 		end
 		expect(function()
 			lobby:addToPoolAsync(nil :: any, {})
-		end).toThrow("data must be a table")
+		end).toThrow("ticketData must be a table")
 		local cyclic: { [string]: any } = {}
 		cyclic.self = cyclic
 		expect(function()
 			lobby:addToPoolAsync(cyclic, {})
-		end).toThrow("data must be JSON-serializable")
+		end).toThrow("ticketData and playerData must be JSON-serializable")
 		expect(function()
 			lobby:addToPoolAsync({ padding = string.rep("x", 32 * 1024) }, {})
-		end).toThrow("data and playerData must be at most")
+		end).toThrow("ticketData and playerData must be at most")
 		expect(lobby:hasTickets()).toBe(false)
 	end)
 
@@ -219,7 +219,7 @@ describe("Lobby", function()
 		for _, event in ingest:drainAsync(2, fakes.DateTime.now().UnixTimestampMillis) do
 			if event.t == "TicketAddBatch" then
 				for _, ticket in event.a do
-					table.insert(addedIds, ticket.id)
+					table.insert(addedIds, ticket.i)
 				end
 			elseif event.t == "TicketRemovalBatch" then
 				table.move(event.r, 1, #event.r, #cancelledIds + 1, cancelledIds)
