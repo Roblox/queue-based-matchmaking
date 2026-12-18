@@ -19,6 +19,8 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 -- SOFTWARE.
 
+local Types = require(script.Parent.Types)
+
 local Utils = {}
 
 -- Not cryptographic. Gives the same result on every server, so servers agree on shards.
@@ -83,6 +85,30 @@ function Utils.runAllAsync(tasks: { () -> ...any }): { TaskResult }
 		coroutine.yield()
 	end
 	return results
+end
+
+local function rekey(dictionary: { [any]: any }, convert: (any) -> any): { [any]: any }
+	local rekeyed = {}
+	for key, value in dictionary do
+		rekeyed[convert(key)] = value
+	end
+	return rekeyed
+end
+
+function Utils.toStoredTicket(ticket: Types.Ticket): Types.StoredTicket
+	local stored = table.clone(ticket) :: any
+	stored.playerData = rekey(ticket.playerData, tostring)
+	return stored
+end
+
+function Utils.fromStoredPlayerData(playerData: { [string]: { [string]: any } }): { [number]: { [string]: any } }
+	return rekey(playerData, tonumber)
+end
+
+function Utils.fromStoredTicket(stored: Types.StoredTicket): Types.Ticket
+	local ticket = table.clone(stored) :: any
+	ticket.playerData = Utils.fromStoredPlayerData(stored.playerData)
+	return ticket
 end
 
 return Utils

@@ -35,7 +35,7 @@ local function never()
 end
 
 local function addTicket(server)
-	local call = fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, fakes.players(1), {})
+	local call = fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 	fakes.advance(1)
 	expect(call.isDone).toBe(true)
 	expect(call.value).toEqual(expect.anything())
@@ -159,6 +159,25 @@ describe("Matchmaker across servers", function()
 		fakes.advance(15)
 		expect(#a.found).toBe(1)
 		expect(a.found[1].ticket.id).toBe(ticket.id)
+	end)
+
+	it("gives the match function each player's data by numeric user id", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		local playerData
+		a.register(function(live)
+			for _, ticket in live do
+				playerData = ticket.playerData
+			end
+			return {}
+		end)
+		local alice: any = { UserId = 123 }
+
+		local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, {}, { [alice] = { skill = 5 } })
+		fakes.advance(10)
+
+		expect(add.ok).toBe(true)
+		expect(playerData).toEqual({ [123] = { skill = 5 } })
 	end)
 
 	it("fails a removed ticket only once the leader confirms the removal", function()

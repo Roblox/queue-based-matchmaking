@@ -212,13 +212,14 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 		if self.pendingCancellationTicketIds[ticket.id] then
 			continue
 		end
-		local ticketBytes = Utils.getJsonBytes(ticket, self.httpService) + 1
+		local stored = Utils.toStoredTicket(ticket)
+		local ticketBytes = Utils.getJsonBytes(stored, self.httpService) + 1
 		if bytes + ticketBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			local batch: Types.TicketAddBatch = { t = "TicketAddBatch", a = {}, o = self.jobId }
 			table.insert(batches, batch)
 			bytes = Utils.getJsonBytes(batch, self.httpService)
 		end
-		table.insert(batches[#batches].a, ticket)
+		table.insert(batches[#batches].a, stored)
 		bytes += ticketBytes
 	end
 	return batches
@@ -321,7 +322,11 @@ local function generateId(self: Lobby, byteCount: number): string
 	return buffer.tostring(self.encodingService:Base64Encode(bytes))
 end
 
-local function createTicketAsync(self: Lobby, playerIds: { number }, data: { [string]: any }): Types.Ticket
+local function createTicketAsync(
+	self: Lobby,
+	data: { [string]: any },
+	playerData: { [number]: { [string]: any } }
+): Types.Ticket
 	if self.isClosed then
 		error("the pool was unregistered while the ticket was being added", 0)
 	end
@@ -330,8 +335,8 @@ local function createTicketAsync(self: Lobby, playerIds: { number }, data: { [st
 		id = generateId(self, TICKET_ID_BYTES),
 		createdAtMs = createdAtMs,
 		durationSeconds = self.options.ticketDurationSeconds,
-		playerIds = playerIds,
 		data = data,
+		playerData = playerData,
 	})
 	self.ticketById[ticket.id] = ticket
 
@@ -346,7 +351,7 @@ local function createTicketAsync(self: Lobby, playerIds: { number }, data: { [st
 			if secondsUntilExpiration then
 				self.ingest:addAsync(era, {
 					t = "TicketAdd",
-					a = ticket,
+					a = Utils.toStoredTicket(ticket),
 					o = self.jobId,
 				}, secondsUntilExpiration, self.ingestShardCount)
 			end
@@ -391,39 +396,44 @@ function Lobby.hasTickets(self: Lobby): boolean
 	return next(self.ticketById) ~= nil
 end
 
--- Decoding gives the ticket a copy in the same form other servers will see.
-local function copyData(self: Lobby, data: any, playerIds: { number }): { [string]: any }
-	if type(data) ~= "table" then
-		error("data must be a table", 0)
+-- Decoding gives the ticket a copy in the same form other servers will see. Also returns the JSON's size.
+local function copyJson(self: Lobby, name: string, value: any): ({ [string]: any }, number)
+	if type(value) ~= "table" then
+		error(`{name} must be a table`, 0)
 	end
-	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, data)
+	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, value)
 	if not ok then
-		error(`data must be JSON-serializable: {json}`, 0)
+		error(`{name} must be JSON-serializable: {json}`, 0)
 	end
-	-- The player ids share the ticket's MemoryStore value with the data.
-	local bytes = #json + Utils.getJsonBytes(playerIds, self.httpService)
+	return self.httpService:JSONDecode(json), #json
+end
+
+-- Errors for anything that isn't a table of tables keyed by Player.
+local function keyByUserId(playerData: { [Player]: { [string]: any } }): { [string]: { [string]: any } }
+	local byUserId = {}
+	for player, data in playerData do
+		assert(type(player.UserId) == "number" and type(data) == "table", "not a Player's data")
+		byUserId[tostring(player.UserId)] = data
+	end
+	return byUserId
+end
+
+function Lobby.addToPoolAsync(
+	self: Lobby,
+	data: { [string]: any },
+	playerData: { [Player]: { [string]: any } }
+): Types.Ticket
+	local dataCopy, dataBytes = copyJson(self, "data", data)
+	local ok, byUserId = pcall(keyByUserId, playerData)
+	if not ok then
+		error("playerData must be a table of tables keyed by Player", 0)
+	end
+	local playerDataCopy, playerDataBytes = copyJson(self, "playerData", byUserId)
+	local bytes = dataBytes + playerDataBytes
 	if bytes > MAX_TICKET_DATA_BYTES then
-		error(`players and data must be at most {MAX_TICKET_DATA_BYTES} bytes as JSON, got {bytes}`, 0)
+		error(`data and playerData must be at most {MAX_TICKET_DATA_BYTES} bytes as JSON, got {bytes}`, 0)
 	end
-	return self.httpService:JSONDecode(json)
-end
-
--- Errors for anything that isn't an array of Players.
-local function getPlayerIds(players: { Player }): { number }
-	local playerIds = table.create(#players)
-	for i, player in players do
-		playerIds[i] = player.UserId
-		assert(type(playerIds[i]) == "number", "not a Player")
-	end
-	return playerIds
-end
-
-function Lobby.addToPoolAsync(self: Lobby, players: { Player }, data: { [string]: any }): Types.Ticket
-	local ok, playerIds = pcall(getPlayerIds, players)
-	if not ok then
-		error("players must be an array of Players", 0)
-	end
-	return createTicketAsync(self, playerIds, copyData(self, data, playerIds))
+	return createTicketAsync(self, dataCopy, Utils.fromStoredPlayerData(playerDataCopy))
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)

@@ -38,7 +38,7 @@ local function serverWithTickets(matchFunction, count, overrides)
 	local server = fakes.newServer(fakes.newCloud(), "a")
 	server.register(matchFunction, overrides)
 	for _ = 1, count do
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, fakes.players(1), {})
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 		fakes.advance(1)
 	end
 	return server
@@ -119,7 +119,7 @@ describe("Leader proposal checks", function()
 		server.register(function()
 			return {}
 		end)
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, fakes.players(1), {})
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 		fakes.advance(10)
 		expect(server.matchmaker.leader.isLeader).toBe(true)
 
@@ -145,7 +145,7 @@ describe("Leader proposal checks", function()
 			ticks += 1
 			return {}
 		end)
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, fakes.players(1), {})
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 		fakes.advance(10)
 		expect(server.matchmaker.leader.isLeader).toBe(true)
 
@@ -189,9 +189,9 @@ describe("Leader proposal checks", function()
 			a.register(slowOnce)
 			b.register(slowOnce)
 			-- Only servers holding tickets run for leader, so a leads.
-			fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, fakes.players(1), {})
+			fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, {}, {})
 			fakes.advance(10)
-			fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, fakes.players(1), {})
+			fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, {}, {})
 
 			local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
 			local leastLeaseLeftMs = math.huge
