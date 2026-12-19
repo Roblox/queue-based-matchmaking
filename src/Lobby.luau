@@ -384,10 +384,7 @@ function Lobby.hasTickets(self: Lobby): boolean
 	return next(self.ticketById) ~= nil
 end
 
-local function validateTicketData(
-	ticketData: { [string]: any },
-	playerData: { [Types.UserId]: { [string]: any } }
-)
+local function validateTicketData(ticketData: { [string]: any }, playerData: { [Types.UserId]: { [string]: any } })
 	if type(ticketData) ~= "table" then
 		error("ticketData must be a table", 0)
 	end

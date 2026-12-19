@@ -326,10 +326,7 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 			end
 		elseif event.t == "TicketAddBatch" then
 			for _, jsonEncodableTicket in event.a do
-				self.pool:add(
-					{ ticket = Utils.fromJsonEncodableTicket(jsonEncodableTicket), lobbyId = event.o },
-					nowMs
-				)
+				self.pool:add({ ticket = Utils.fromJsonEncodableTicket(jsonEncodableTicket), lobbyId = event.o }, nowMs)
 			end
 		elseif event.t == "TicketRemovalBatch" then
 			for _, ticketId in event.r do
