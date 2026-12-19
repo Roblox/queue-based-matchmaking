@@ -9,7 +9,7 @@ QueueBasedMatchmaking shares `MemoryStoreService` and `MessagingService` quotas 
 To stay within those quotas, you can do the following:
 
 - **Limit the number of pools.** Each pool adds `MemoryStoreService` and `MessagingService` overhead. Before adding a new pool to isolate tickets, enforce that separation inside `matchFunction`.
-- **Keep payloads small.** Each `Ticket` and each `Match` allows up to 32 KB as JSON. Include only the fields your matcher and game servers need, and keep both `ticket.data` and `matchData` below a few hundred bytes. Smaller payloads use less MemoryStore quota, serialize faster, and increase the matchmaking throughput the module can support.
+- **Keep payloads small.** Each `Ticket` allows up to 31 KB as JSON, and each `Match` allows up to 32 KB as JSON. Include only the fields your matcher and game servers need, and keep both `ticket.data` and `matchData` below a few hundred bytes. Smaller payloads use less MemoryStore quota, serialize faster, and increase the matchmaking throughput the module can support.
 - **Rate-limit client requests.** If a client triggers `addToPoolAsync` or `removeFromPoolAsync`, such as through a `RemoteEvent` for a queue button, enforce server-side cooldowns. Without cooldowns, one client can spam requests and exhaust your MemoryStore quota.
 
 ## Live option updates

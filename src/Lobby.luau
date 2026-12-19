@@ -29,6 +29,7 @@ local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
+local MAX_TICKET_BYTES = 31 * 1024
 local TICKET_ID_BYTES = 8
 
 local Lobby = {}
@@ -416,8 +417,8 @@ function Lobby.addToPoolAsync(
 	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, jsonEncodableTicket)
 	if not ok then
 		error(`ticketData and playerData must be JSON-serializable: {json}`, 0)
-	elseif #json > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
-		error(`ticket must be at most {Constants.MAX_MEMORY_STORE_VALUE_BYTES} bytes as JSON, got {#json}`, 0)
+	elseif #json > MAX_TICKET_BYTES then
+		error(`ticket must be at most {MAX_TICKET_BYTES} bytes as JSON, got {#json}`, 0)
 	end
 	-- Decoding gives the ticket a copy in the same form other servers will see.
 	local ticket = Utils.deepFreeze(Utils.fromJsonEncodableTicket(self.httpService:JSONDecode(json)))
