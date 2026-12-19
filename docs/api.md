@@ -60,19 +60,19 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 <a id="addtopoolasync"></a>
 
 <details>
- <summary><code><b>matchmaker:addToPoolAsync</b>(ticketData: { [string]: any }, playerData: { [Player]: { [string]: any } }): Ticket</code></summary>
+ <summary><code><b>matchmaker:addToPoolAsync</b>(playerData: { [UserId]: { [string]: any } }, ticketData: { [string]: any }): Ticket</code></summary>
  <br>
 
-> Creates a [`Ticket`](#ticket) in the pool with `ticketData` and `playerData` and returns it.
+> Creates a [`Ticket`](#ticket) in the pool with `playerData` and `ticketData` and returns it.
 >
-> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `Player`, if `ticketData` and `playerData` together exceed 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
+> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `UserId`, if `ticketData` and `playerData` together exceed 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
+> | `playerData` | `{ [UserId]: { [string]: any } }` | A JSON-serializable table for each player on the ticket. Can be empty. At most 31 KB as JSON together with `ticketData`. |
 > | `ticketData` | `{ [string]: any }` | JSON-serializable table for the ticket as a whole. |
-> | `playerData` | `{ [Player]: { [string]: any } }` | A JSON-serializable table for each player on the ticket. Can be empty. At most 31 KB as JSON together with `ticketData`. |
 
 **Returns**
 
@@ -141,25 +141,15 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 > | Field | Type | Default | Description |
 > | --- | --- | --- | --- |
-> | `matchFunction` | [`MatchFunction`](#matchfunction) | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
+> | `matchFunction` | `(live: { Ticket }) -> { MatchProposal }` | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
 > | `onMatchFound` | `(matchId: string, ticket: Ticket) -> ()` | none | Runs once for each ticket that this server added to the match. Call [`getMatchAsync`](#getmatchasync) with `matchId` to read the match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
 > | `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket that this server added leaves the pool without a match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
 > | `tickIntervalSeconds` | `number` | `2` | Seconds from the start of one tick to the start of the next. If a tick takes longer, the next one starts right away. Must be greater than 0 and at most 60. |
 > | `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be greater than 0 and at most 2147482. |
 > | `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | Minimum log severity to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
 
-</details>
+**`matchFunction`**
 
-<a id="matchfunction"></a>
-
-<details>
- <summary><code><b>MatchFunction</b></code> <code>(live: { Ticket }) -&gt; { MatchProposal }</code></summary>
- <br>
-
-> ```luau
-> type MatchFunction = (live: { Ticket }) -> { MatchProposal }
-> ```
->
 > The module calls `matchFunction` every `tickIntervalSeconds` when at least one ticket waits in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order. Return an array of [`MatchProposal`](#matchproposal) tables.
 >
 > After `matchFunction` returns on each tick:
@@ -190,7 +180,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > 	createdAtMs: number, -- Unix timestamp in milliseconds when the ticket was created.
 > 	durationSeconds: number, -- The ticketDurationSeconds it was added with.
 > 	data: { [string]: any }, -- The ticketData passed to addToPoolAsync.
-> 	playerData: { [number]: { [string]: any } }, -- Each player's data passed to addToPoolAsync, by UserId.
+> 	playerData: { [UserId]: { [string]: any } }, -- Each player's data passed to addToPoolAsync, by UserId.
 > }
 > ```
 >

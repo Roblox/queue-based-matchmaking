@@ -106,7 +106,7 @@ describe("Lobby", function()
 		local lobby = newLobby(cloud, warnings)
 		local expected = {}
 		for _ = 1, 6 do
-			expected[lobby:addToPoolAsync({ padding = string.rep("x", 10 * 1024) }, {}).id] = "b"
+			expected[lobby:addToPoolAsync({}, { padding = string.rep("x", 10 * 1024) }).id] = "b"
 		end
 
 		lobby:observeIngestShardCount(1)
@@ -116,24 +116,23 @@ describe("Lobby", function()
 		expect(warnings).toEqual({})
 	end)
 
-	it("stores each player's data by user id, and rejects anything that isn't data keyed by Player", function()
+	it("stores each player's data by user id, and rejects anything that isn't data keyed by UserId", function()
 		local lobby = newLobby(fakes.newCloud(), {})
-		local alice: any, bob: any = { UserId = 1 }, { UserId = 2345678901 }
 
-		local ticket = lobby:addToPoolAsync({}, { [alice] = { skill = 5 }, [bob] = { skill = 7 } })
+		local ticket = lobby:addToPoolAsync({ [1] = { skill = 5 }, [2345678901] = { skill = 7 } }, {})
 		expect(ticket.playerData).toEqual({ [1] = { skill = 5 }, [2345678901] = { skill = 7 } })
 		expect(lobby:addToPoolAsync({}, {}).playerData).toEqual({})
 
-		local notPlayerData: { any } = { false, { 1 }, { [alice] = 1 }, { notAPlayer = {} } }
+		local notPlayerData: { any } = { false, { 1 }, { [1] = 1 }, { notAUserId = {} }, { [{ UserId = 1 }] = {} } }
 		for _, playerData in notPlayerData do
 			expect(function()
-				lobby:addToPoolAsync({}, playerData)
-			end).toThrow("playerData must be a table of tables keyed by Player")
+				lobby:addToPoolAsync(playerData, {})
+			end).toThrow("playerData must be a table of tables keyed by UserId")
 		end
 		expect(function()
 			lobby:addToPoolAsync(
-				{ padding = string.rep("x", 20 * 1024) },
-				{ [alice] = { padding = string.rep("x", 12 * 1024) } }
+				{ [1] = { padding = string.rep("x", 12 * 1024) } },
+				{ padding = string.rep("x", 20 * 1024) }
 			)
 		end).toThrow("ticketData and playerData must be at most")
 	end)
@@ -144,19 +143,19 @@ describe("Lobby", function()
 		local notTables: { any } = { false, "text", 1 }
 		for _, data in notTables do
 			expect(function()
-				lobby:addToPoolAsync(data, {})
+				lobby:addToPoolAsync({}, data)
 			end).toThrow("ticketData must be a table")
 		end
 		expect(function()
-			lobby:addToPoolAsync(nil :: any, {})
+			lobby:addToPoolAsync({}, nil :: any)
 		end).toThrow("ticketData must be a table")
 		local cyclic: { [string]: any } = {}
 		cyclic.self = cyclic
 		expect(function()
-			lobby:addToPoolAsync(cyclic, {})
+			lobby:addToPoolAsync({}, cyclic)
 		end).toThrow("ticketData and playerData must be JSON-serializable")
 		expect(function()
-			lobby:addToPoolAsync({ padding = string.rep("x", 32 * 1024) }, {})
+			lobby:addToPoolAsync({}, { padding = string.rep("x", 32 * 1024) })
 		end).toThrow("ticketData and playerData must be at most")
 		expect(lobby:hasTickets()).toBe(false)
 	end)

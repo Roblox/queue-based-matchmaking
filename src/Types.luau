@@ -19,15 +19,17 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 -- SOFTWARE.
 
+export type UserId = number
+
 export type Ticket = {
 	id: string,
 	createdAtMs: number,
 	durationSeconds: number,
 	data: { [string]: any },
-	playerData: { [number]: { [string]: any } }, -- by UserId
+	playerData: { [UserId]: { [string]: any } },
 }
 
--- A ticket as it is sent between servers, with playerData keyed by tostring(UserId). See Ticket.luau.
+-- A ticket as it is sent between servers, with playerData keyed by tostring(UserId) because JSON and MemoryStore only keep string keys in a dictionary.
 export type JsonEncodableTicket = {
 	i: string, -- id
 	c: number, -- createdAtMs
@@ -52,14 +54,12 @@ export type Match = {
 	matchData: { [string]: any },
 }
 
-export type MatchFunction = (live: { Ticket }) -> { MatchProposal }
-
 export type FailureReason = "Expired" | "Removed"
 
 export type LogLevel = "Info" | "Warn" | "None"
 
 export type MatchmakerOptions = {
-	matchFunction: MatchFunction,
+	matchFunction: (live: { Ticket }) -> { MatchProposal },
 	onMatchFound: ((matchId: string, ticket: Ticket) -> ())?,
 	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
 	tickIntervalSeconds: number?,
@@ -68,7 +68,7 @@ export type MatchmakerOptions = {
 }
 
 export type Options = {
-	matchFunction: MatchFunction,
+	matchFunction: (live: { Ticket }) -> { MatchProposal },
 	onMatchFound: ((matchId: string, ticket: Ticket) -> ())?,
 	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
 	tickIntervalSeconds: number,
@@ -85,8 +85,8 @@ export type Stats = {
 export type Matchmaker = {
 	addToPoolAsync: (
 		self: Matchmaker,
-		ticketData: { [string]: any },
-		playerData: { [Player]: { [string]: any } }
+		playerData: { [UserId]: { [string]: any } },
+		ticketData: { [string]: any }
 	) -> Ticket,
 	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> (),
 	getStats: (self: Matchmaker) -> Stats?,

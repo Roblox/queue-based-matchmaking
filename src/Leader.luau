@@ -27,7 +27,6 @@ local MatchResults = require(script.Parent.MatchResults)
 local NotificationPublisher = require(script.Parent.NotificationPublisher)
 local Pool = require(script.Parent.Pool)
 local Services = require(script.Parent.Services)
-local Ticket = require(script.Parent.Ticket)
 local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
@@ -321,14 +320,14 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 	for _, event in self.ingest:drainAsync(era, nowMs) do
 		if event.t == "TicketAdd" then
 			if
-				self.pool:add({ ticket = Ticket.fromJsonEncodableTicket(event.a), lobbyId = event.o }, nowMs) == "Added"
+				self.pool:add({ ticket = Utils.fromJsonEncodableTicket(event.a), lobbyId = event.o }, nowMs) == "Added"
 			then
 				joins += 1
 			end
 		elseif event.t == "TicketAddBatch" then
 			for _, jsonEncodableTicket in event.a do
 				self.pool:add(
-					{ ticket = Ticket.fromJsonEncodableTicket(jsonEncodableTicket), lobbyId = event.o },
+					{ ticket = Utils.fromJsonEncodableTicket(jsonEncodableTicket), lobbyId = event.o },
 					nowMs
 				)
 			end

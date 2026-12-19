@@ -19,6 +19,8 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 -- SOFTWARE.
 
+local Types = require(script.Parent.Types)
+
 local Utils = {}
 
 -- Not cryptographic. Gives the same result on every server, so servers agree on shards.
@@ -83,6 +85,38 @@ function Utils.runAllAsync(tasks: { () -> ...any }): { TaskResult }
 		coroutine.yield()
 	end
 	return results
+end
+
+--[[
+	Developers see a ticket's playerData keyed by UserId. JSON and MemoryStore only keep string keys in a
+	dictionary, so a ticket is sent with playerData keyed by tostring(UserId), and translated back when it is read.
+--]]
+function Utils.toJsonEncodableTicket(ticket: Types.Ticket): Types.JsonEncodableTicket
+	local playerDataByUserIdString = {}
+	for userId, data in ticket.playerData do
+		playerDataByUserIdString[tostring(userId)] = data
+	end
+	return {
+		i = ticket.id,
+		c = ticket.createdAtMs,
+		s = ticket.durationSeconds,
+		d = ticket.data,
+		p = playerDataByUserIdString,
+	}
+end
+
+function Utils.fromJsonEncodableTicket(jsonEncodableTicket: Types.JsonEncodableTicket): Types.Ticket
+	local playerData = {}
+	for userIdString, data in jsonEncodableTicket.p do
+		playerData[tonumber(userIdString) :: Types.UserId] = data
+	end
+	return {
+		id = jsonEncodableTicket.i,
+		createdAtMs = jsonEncodableTicket.c,
+		durationSeconds = jsonEncodableTicket.s,
+		data = jsonEncodableTicket.d,
+		playerData = playerData,
+	}
 end
 
 return Utils

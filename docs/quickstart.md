@@ -80,7 +80,7 @@ local function queuePlayers(players: { Player })
 	local playerData = {}
 	for _, player in players do
 		totalSkill += getSkill(player)
-		playerData[player] = { skill = getSkill(player) }
+		playerData[player.UserId] = { skill = getSkill(player) }
 	end
 	local avgSkill = totalSkill / #players
 
@@ -89,7 +89,7 @@ local function queuePlayers(players: { Player })
 		numPlayers = #players,
 		skill = avgSkill,
 	}
-	matchmaker:addToPoolAsync(ticketData, playerData)
+	matchmaker:addToPoolAsync(playerData, ticketData)
 end
 ```
 

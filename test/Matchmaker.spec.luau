@@ -171,9 +171,7 @@ describe("Matchmaker across servers", function()
 			end
 			return {}
 		end)
-		local alice: any = { UserId = 123 }
-
-		local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, {}, { [alice] = { skill = 5 } })
+		local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [123] = { skill = 5 } }, {})
 		fakes.advance(10)
 
 		expect(add.ok).toBe(true)

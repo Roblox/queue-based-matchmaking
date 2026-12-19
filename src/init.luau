@@ -27,12 +27,12 @@ local Types = require(script.Types)
 export type FailureReason = Types.FailureReason
 export type LogLevel = Types.LogLevel
 export type Match = Types.Match
-export type MatchFunction = Types.MatchFunction
 export type Matchmaker = Types.Matchmaker
 export type MatchmakerOptions = Types.MatchmakerOptions
 export type MatchProposal = Types.MatchProposal
 export type Stats = Types.Stats
 export type Ticket = Types.Ticket
+export type UserId = Types.UserId
 
 local MAX_POOL_NAME_CHARACTERS = 30
 local services = Services.roblox()
