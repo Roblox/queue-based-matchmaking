@@ -134,7 +134,7 @@ describe("Lobby", function()
 				{ [1] = { padding = string.rep("x", 12 * 1024) } },
 				{ padding = string.rep("x", 20 * 1024) }
 			)
-		end).toThrow("ticketData and playerData must be at most")
+		end).toThrow("ticket must be at most")
 	end)
 
 	it("rejects ticket data that is not a small JSON table", function()
@@ -156,7 +156,7 @@ describe("Lobby", function()
 		end).toThrow("ticketData and playerData must be JSON-serializable")
 		expect(function()
 			lobby:addToPoolAsync({}, { padding = string.rep("x", 32 * 1024) })
-		end).toThrow("ticketData and playerData must be at most")
+		end).toThrow("ticket must be at most")
 		expect(lobby:hasTickets()).toBe(false)
 	end)
 
