@@ -35,9 +35,9 @@ local function matchFunction(live)
 end
 
 -- Callback that fires whenever a match is found for a ticket on this server
-local function onMatchFound(ticket, match)
+local function onMatchFound(matchId, ticket)
 	-- TODO: teleport to reserved server. Added in Step 4 below
-	print("found match", match.matchId, "for ticket", ticket.id)
+	print("found match", matchId, "for ticket", ticket.id)
 end
 
 -- Callback whenever a ticket fails and will no longer attempt to be matched (expired, removed)
@@ -75,26 +75,21 @@ end
 
 -- Called to add players to a pool, for example after a player selects a game mode from a menu in the Lobby
 local function queuePlayers(players: { Player })
-	-- Compute the average skill for the players
+	-- Compute the average skill for the players, and keep each player's own skill
 	local totalSkill = 0
+	local playerData = {}
 	for _, player in players do
 		totalSkill += getSkill(player)
+		playerData[player.UserId] = { skill = getSkill(player) }
 	end
 	local avgSkill = totalSkill / #players
 
-	-- Keep track of the Player IDs so we can use them later when a match is found
-	local playerIds = table.create(#players)
-	for i, p in players do
-		playerIds[i] = p.UserId
-	end
-
 	-- Submit a single ticket for the players
 	local ticketData = {
-		playerIds = playerIds,
-		numPlayers = #playerIds,
+		numPlayers = #players,
 		skill = avgSkill,
 	}
-	matchmaker:addToPoolAsync(ticketData)
+	matchmaker:addToPoolAsync(playerData, ticketData)
 end
 ```
 
@@ -153,21 +148,21 @@ end
 
 ## 4. Teleport matched players to a reserved server
 
-After validating match proposals, the matchmaker will record the matches and fire `onMatchFound` callbacks on each of the servers that submitted tickets. We'll hook into these callbacks to teleport players to a reserved server for the match. Since `match.matchId` is a GUID, we can directly use that as the reserved server ID. Replace the `onMatchFound` we defined earlier.
+After validating match proposals, the matchmaker will record the matches and fire `onMatchFound` callbacks on each of the servers that submitted tickets. We'll hook into these callbacks to teleport players to a reserved server for the match. Since `matchId` is a GUID, we can directly use that as the reserved server ID. Replace the `onMatchFound` we defined earlier.
 
 ```lua
 local ARENA_PLACE_ID = 1234567890
 
-local function onMatchFound(ticket, match)
+local function onMatchFound(matchId, ticket)
 	-- Get the players in the ticket
 	local matchedPlayers = {}
-	for _, id in ticket.data.playerIds do
+	for id in ticket.playerData do
 		table.insert(matchedPlayers, Players:GetPlayerByUserId(id))
 	end
 
 	-- Teleport them to a reserved server, using the Match ID as the reserved server's PrivateServerId
 	local tpOptions = Instance.new("TeleportOptions")
-	tpOptions.ReservedServerId = match.matchId
+	tpOptions.ReservedServerId = matchId
 	TeleportService:TeleportAsync(ARENA_PLACE_ID, matchedPlayers, tpOptions)
 end
 ```

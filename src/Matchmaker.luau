@@ -213,7 +213,11 @@ local function closeAsync(self: Matchmaker)
 	table.clear(self.closeWaiters)
 end
 
-function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }): Types.Ticket
+function Matchmaker.addToPoolAsync(
+	self: Matchmaker,
+	playerData: { [Types.UserId]: { [string]: any } },
+	ticketData: { [string]: any }
+): Types.Ticket
 	if self.closeState ~= "Open" then
 		error(`pool {self.poolName} is unregistered`, 2)
 	end
@@ -223,7 +227,7 @@ function Matchmaker.addToPoolAsync(self: Matchmaker, data: { [string]: any }): T
 	local ready, reason = self.receiver:tryWaitUntilReadyAsync()
 	local ok: boolean, result: any
 	if ready then
-		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, data)
+		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, playerData, ticketData)
 	else
 		ok, result = false, `not subscribed to match notifications: {reason}`
 	end

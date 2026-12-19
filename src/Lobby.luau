@@ -29,8 +29,8 @@ local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
+local MAX_TICKET_BYTES = 31 * 1024
 local TICKET_ID_BYTES = 8
-local MAX_TICKET_DATA_BYTES = 31 * 1024
 
 local Lobby = {}
 Lobby.__index = Lobby
@@ -212,13 +212,14 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 		if self.pendingCancellationTicketIds[ticket.id] then
 			continue
 		end
-		local ticketBytes = Utils.getJsonBytes(ticket, self.httpService) + 1
+		local jsonEncodableTicket = Utils.toJsonEncodableTicket(ticket)
+		local ticketBytes = Utils.getJsonBytes(jsonEncodableTicket, self.httpService) + 1
 		if bytes + ticketBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			local batch: Types.TicketAddBatch = { t = "TicketAddBatch", a = {}, o = self.jobId }
 			table.insert(batches, batch)
 			bytes = Utils.getJsonBytes(batch, self.httpService)
 		end
-		table.insert(batches[#batches].a, ticket)
+		table.insert(batches[#batches].a, jsonEncodableTicket)
 		bytes += ticketBytes
 	end
 	return batches
@@ -252,7 +253,7 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 		table.insert(tasks, function()
 			local latestExpiresAtMs = -math.huge
 			for _, ticket in batch.a do
-				latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+				latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.c + ticket.s * 1000)
 			end
 			local secondsUntilExpiration = getSecondsUntilExpiration(self, latestExpiresAtMs)
 			if secondsUntilExpiration then
@@ -321,17 +322,10 @@ local function generateId(self: Lobby, byteCount: number): string
 	return buffer.tostring(self.encodingService:Base64Encode(bytes))
 end
 
-local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ticket
+local function addTicketAsync(self: Lobby, ticket: Types.Ticket): Types.Ticket
 	if self.isClosed then
 		error("the pool was unregistered while the ticket was being added", 0)
 	end
-	local createdAtMs = nowMs(self)
-	local ticket: Types.Ticket = Utils.deepFreeze({
-		id = generateId(self, TICKET_ID_BYTES),
-		createdAtMs = createdAtMs,
-		durationSeconds = self.options.ticketDurationSeconds,
-		data = data,
-	})
 	self.ticketById[ticket.id] = ticket
 
 	-- With no era yet, the ticket is sent by the requeue when the first era is observed.
@@ -345,7 +339,7 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 			if secondsUntilExpiration then
 				self.ingest:addAsync(era, {
 					t = "TicketAdd",
-					a = ticket,
+					a = Utils.toJsonEncodableTicket(ticket),
 					o = self.jobId,
 				}, secondsUntilExpiration, self.ingestShardCount)
 			end
@@ -390,22 +384,42 @@ function Lobby.hasTickets(self: Lobby): boolean
 	return next(self.ticketById) ~= nil
 end
 
--- Decoding gives the ticket a copy in the same form other servers will see.
-local function copyData(self: Lobby, data: any): { [string]: any }
-	if type(data) ~= "table" then
-		error("data must be a table", 0)
+local function validateTicketData(ticketData: { [string]: any }, playerData: { [Types.UserId]: { [string]: any } })
+	if type(ticketData) ~= "table" then
+		error("ticketData must be a table", 0)
 	end
-	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, data)
-	if not ok then
-		error(`data must be JSON-serializable: {json}`, 0)
-	elseif #json > MAX_TICKET_DATA_BYTES then
-		error(`data must be at most {MAX_TICKET_DATA_BYTES} bytes as JSON, got {#json}`, 0)
+	if type(playerData) ~= "table" then
+		error("playerData must be a table of tables keyed by UserId", 0)
 	end
-	return self.httpService:JSONDecode(json)
+	for userId, data in playerData do
+		if type(userId) ~= "number" or type(data) ~= "table" then
+			error("playerData must be a table of tables keyed by UserId", 0)
+		end
+	end
 end
 
-function Lobby.addToPoolAsync(self: Lobby, data: { [string]: any }): Types.Ticket
-	return createTicketAsync(self, copyData(self, data))
+function Lobby.addToPoolAsync(
+	self: Lobby,
+	playerData: { [Types.UserId]: { [string]: any } },
+	ticketData: { [string]: any }
+): Types.Ticket
+	validateTicketData(ticketData, playerData)
+	local jsonEncodableTicket = Utils.toJsonEncodableTicket({
+		id = generateId(self, TICKET_ID_BYTES),
+		createdAtMs = nowMs(self),
+		durationSeconds = self.options.ticketDurationSeconds,
+		data = ticketData,
+		playerData = playerData,
+	})
+	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, jsonEncodableTicket)
+	if not ok then
+		error(`ticketData and playerData must be JSON-serializable: {json}`, 0)
+	elseif #json > MAX_TICKET_BYTES then
+		error(`ticket must be at most {MAX_TICKET_BYTES} bytes as JSON, got {#json}`, 0)
+	end
+	-- Decoding gives the ticket a copy in the same form other servers will see.
+	local ticket = Utils.deepFreeze(Utils.fromJsonEncodableTicket(self.httpService:JSONDecode(json)))
+	return addTicketAsync(self, ticket)
 end
 
 function Lobby.applyMatch(self: Lobby, match: Types.Match)
@@ -429,7 +443,7 @@ function Lobby.applyMatch(self: Lobby, match: Types.Match)
 		local onMatchFound = self.options.onMatchFound
 		if onMatchFound then
 			for _, ticket in ticketsInLobby do
-				spawnUserCallback(self, "onMatchFound", onMatchFound, ticket, match)
+				spawnUserCallback(self, "onMatchFound", onMatchFound, match.matchId, ticket)
 			end
 		end
 	end)

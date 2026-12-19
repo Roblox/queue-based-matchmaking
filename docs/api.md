@@ -60,18 +60,19 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 <a id="addtopoolasync"></a>
 
 <details>
- <summary><code><b>matchmaker:addToPoolAsync</b>(data: { [string]: any }): Ticket</code></summary>
+ <summary><code><b>matchmaker:addToPoolAsync</b>(playerData: { [UserId]: { [string]: any } }, ticketData: { [string]: any }): Ticket</code></summary>
  <br>
 
-> Creates a [`Ticket`](#ticket) in the pool with `data` and returns it.
+> Creates a [`Ticket`](#ticket) in the pool with `playerData` and `ticketData` and returns it.
 >
-> Throws if `data` is not a JSON-serializable table, if `data` exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
+> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `UserId`, if the ticket exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
-> | `data` | `{ [string]: any }` | JSON-serializable table, at most 31 KB as JSON. |
+> | `playerData` | `{ [UserId]: { [string]: any } }` | A JSON-serializable table for each player on the ticket. Can be empty. |
+> | `ticketData` | `{ [string]: any }` | JSON-serializable table for the ticket as a whole. |
 
 **Returns**
 
@@ -117,7 +118,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
  <summary><code><b>matchmaker:unregisterAsync</b>(): ()</code></summary>
  <br>
 
-> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. When the server shuts down, matchmakers stop leading the pool but keep running.
+> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. Matchmakers close automatically when the server shuts down.
 >
 > After you call `unregisterAsync`:
 >
@@ -140,25 +141,15 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 > | Field | Type | Default | Description |
 > | --- | --- | --- | --- |
-> | `matchFunction` | [`MatchFunction`](#matchfunction) | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
-> | `onMatchFound` | `(ticket: Ticket, match: Match) -> ()` | none | Runs once for each ticket that this server added to the match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
+> | `matchFunction` | `(live: { Ticket }) -> { MatchProposal }` | required | User-defined function that groups waiting [`Ticket`](#ticket) tables into [`MatchProposal`](#matchproposal) tables. |
+> | `onMatchFound` | `(matchId: string, ticket: Ticket) -> ()` | none | Runs once for each ticket that this server added to the match. Call [`getMatchAsync`](#getmatchasync) with `matchId` to read the match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
 > | `onTicketFailed` | `(ticket: Ticket, reason: FailureReason) -> ()` | none | Runs once when a ticket that this server added leaves the pool without a match. The module does not retry errors, so handle retries and fallbacks inside this callback. |
 > | `tickIntervalSeconds` | `number` | `2` | Seconds from the start of one tick to the start of the next. If a tick takes longer, the next one starts right away. Must be greater than 0 and at most 60. |
 > | `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be greater than 0 and at most 2147482. |
 > | `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | Minimum log severity to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
 
-</details>
+**`matchFunction`**
 
-<a id="matchfunction"></a>
-
-<details>
- <summary><code><b>MatchFunction</b></code> <code>(live: { Ticket }) -&gt; { MatchProposal }</code></summary>
- <br>
-
-> ```luau
-> type MatchFunction = (live: { Ticket }) -> { MatchProposal }
-> ```
->
 > The module calls `matchFunction` every `tickIntervalSeconds` when at least one ticket waits in the pool. See [Architecture](architecture.md) for details. `live` holds every waiting [`Ticket`](#ticket) in no guaranteed order. Return an array of [`MatchProposal`](#matchproposal) tables.
 >
 > After `matchFunction` returns on each tick:
@@ -188,7 +179,8 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > 	id: string, -- A Base64-encoded 8-byte random ID.
 > 	createdAtMs: number, -- Unix timestamp in milliseconds when the ticket was created.
 > 	durationSeconds: number, -- The ticketDurationSeconds it was added with.
-> 	data: { [string]: any }, -- Developer-defined data passed to addToPoolAsync.
+> 	data: { [string]: any }, -- The ticketData passed to addToPoolAsync.
+> 	playerData: { [UserId]: { [string]: any } }, -- Each player's data passed to addToPoolAsync, by UserId.
 > }
 > ```
 >
@@ -225,7 +217,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > }
 > ```
 >
-> The module creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`. Matches passed to `onMatchFound` are immutable.
+> The module creates a `Match` from each valid [`MatchProposal`](#matchproposal). It generates a `matchId` and records the `id` of each ticket in `proposal.tickets`. Matches are immutable.
 
 </details>
 

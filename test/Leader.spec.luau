@@ -38,7 +38,7 @@ local function serverWithTickets(matchFunction, count, overrides)
 	local server = fakes.newServer(fakes.newCloud(), "a")
 	server.register(matchFunction, overrides)
 	for _ = 1, count do
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 		fakes.advance(1)
 	end
 	return server
@@ -106,7 +106,7 @@ describe("Leader proposal checks", function()
 
 		-- One call for each of the match's two tickets, both held by this server.
 		expect(#server.found).toBe(2)
-		expect(server.found[1].match.matchId).toBe(server.found[2].match.matchId)
+		expect(server.found[1].matchId).toBe(server.found[2].matchId)
 		expect(server.found[1].ticket.id).never.toBe(server.found[2].ticket.id)
 		expect(countWarnings(server, "already in an earlier proposal")).toBe(1)
 		-- The third ticket wasn't matched, so it's still waiting.
@@ -119,7 +119,7 @@ describe("Leader proposal checks", function()
 		server.register(function()
 			return {}
 		end)
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 		fakes.advance(10)
 		expect(server.matchmaker.leader.isLeader).toBe(true)
 
@@ -145,7 +145,7 @@ describe("Leader proposal checks", function()
 			ticks += 1
 			return {}
 		end)
-		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {})
+		fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
 		fakes.advance(10)
 		expect(server.matchmaker.leader.isLeader).toBe(true)
 
@@ -189,9 +189,9 @@ describe("Leader proposal checks", function()
 			a.register(slowOnce)
 			b.register(slowOnce)
 			-- Only servers holding tickets run for leader, so a leads.
-			fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, {})
+			fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, {}, {})
 			fakes.advance(10)
-			fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, {})
+			fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, {}, {})
 
 			local election = cloud.MemoryStoreService:GetSortedMap("mm_leader_pool_Default")
 			local leastLeaseLeftMs = math.huge

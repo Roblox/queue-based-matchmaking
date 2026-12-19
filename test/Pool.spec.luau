@@ -28,7 +28,7 @@ local expect = JestGlobals.expect
 local it = JestGlobals.it
 
 local function poolTicket(id: string)
-	return { ticket = { id = id, createdAtMs = 0, durationSeconds = 10, data = {} }, lobbyId = "a" }
+	return { ticket = { id = id, createdAtMs = 0, durationSeconds = 10, data = {}, playerData = {} }, lobbyId = "a" }
 end
 
 describe("Pool", function()

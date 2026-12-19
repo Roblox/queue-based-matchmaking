@@ -19,11 +19,23 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 -- SOFTWARE.
 
+export type UserId = number
+
 export type Ticket = {
 	id: string,
 	createdAtMs: number,
 	durationSeconds: number,
 	data: { [string]: any },
+	playerData: { [UserId]: { [string]: any } },
+}
+
+-- A ticket as it is sent between servers, with playerData keyed by tostring(UserId) because JSON and MemoryStore only keep string keys in a dictionary.
+export type JsonEncodableTicket = {
+	i: string, -- id
+	c: number, -- createdAtMs
+	s: number, -- durationSeconds
+	d: { [string]: any }, -- data
+	p: { [string]: { [string]: any } }, -- playerData, by tostring(UserId)
 }
 
 export type PoolTicket = {
@@ -42,15 +54,13 @@ export type Match = {
 	matchData: { [string]: any },
 }
 
-export type MatchFunction = (live: { Ticket }) -> { MatchProposal }
-
 export type FailureReason = "Expired" | "Removed"
 
 export type LogLevel = "Info" | "Warn" | "None"
 
 export type MatchmakerOptions = {
-	matchFunction: MatchFunction,
-	onMatchFound: ((ticket: Ticket, match: Match) -> ())?,
+	matchFunction: (live: { Ticket }) -> { MatchProposal },
+	onMatchFound: ((matchId: string, ticket: Ticket) -> ())?,
 	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
 	tickIntervalSeconds: number?,
 	ticketDurationSeconds: number?,
@@ -58,8 +68,8 @@ export type MatchmakerOptions = {
 }
 
 export type Options = {
-	matchFunction: MatchFunction,
-	onMatchFound: ((ticket: Ticket, match: Match) -> ())?,
+	matchFunction: (live: { Ticket }) -> { MatchProposal },
+	onMatchFound: ((matchId: string, ticket: Ticket) -> ())?,
 	onTicketFailed: ((ticket: Ticket, reason: FailureReason) -> ())?,
 	tickIntervalSeconds: number,
 	ticketDurationSeconds: number,
@@ -73,7 +83,11 @@ export type Stats = {
 }
 
 export type Matchmaker = {
-	addToPoolAsync: (self: Matchmaker, data: { [string]: any }) -> Ticket,
+	addToPoolAsync: (
+		self: Matchmaker,
+		playerData: { [UserId]: { [string]: any } },
+		ticketData: { [string]: any }
+	) -> Ticket,
 	removeFromPoolAsync: (self: Matchmaker, ticketId: string) -> (),
 	getStats: (self: Matchmaker) -> Stats?,
 	unregisterAsync: (self: Matchmaker) -> (),
@@ -122,14 +136,14 @@ export type Heartbeat = {
 
 export type TicketAdd = {
 	t: "TicketAdd", -- type
-	a: Ticket, -- ticket
+	a: JsonEncodableTicket, -- ticket
 	o: string, -- lobbyId
 }
 
 -- Requeues a server's tickets for a new leader.
 export type TicketAddBatch = {
 	t: "TicketAddBatch", -- type
-	a: { Ticket }, -- tickets
+	a: { JsonEncodableTicket }, -- tickets
 	o: string, -- lobbyId
 }
 

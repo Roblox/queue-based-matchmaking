@@ -319,12 +319,14 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 	local joins = 0
 	for _, event in self.ingest:drainAsync(era, nowMs) do
 		if event.t == "TicketAdd" then
-			if self.pool:add({ ticket = event.a, lobbyId = event.o }, nowMs) == "Added" then
+			if
+				self.pool:add({ ticket = Utils.fromJsonEncodableTicket(event.a), lobbyId = event.o }, nowMs) == "Added"
+			then
 				joins += 1
 			end
 		elseif event.t == "TicketAddBatch" then
-			for _, ticket in event.a do
-				self.pool:add({ ticket = ticket, lobbyId = event.o }, nowMs)
+			for _, jsonEncodableTicket in event.a do
+				self.pool:add({ ticket = Utils.fromJsonEncodableTicket(jsonEncodableTicket), lobbyId = event.o }, nowMs)
 			end
 		elseif event.t == "TicketRemovalBatch" then
 			for _, ticketId in event.r do

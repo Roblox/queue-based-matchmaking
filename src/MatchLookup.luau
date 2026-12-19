@@ -20,8 +20,12 @@
 -- SOFTWARE.
 
 local Types = require(script.Parent.Types)
+local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_SECONDS = 5 * 60
+
+-- Matches this server's tickets were in, so reading one back needs no request.
+local cachedMatchById: { [string]: Types.Match } = {}
 
 local MatchLookup = {}
 MatchLookup.__index = MatchLookup
@@ -44,15 +48,23 @@ local function getLookupMap(self: MatchLookup): MemoryStoreHashMap
 end
 
 function MatchLookup.writeAsync(self: MatchLookup, match: Types.Match)
+	cachedMatchById[match.matchId] = Utils.deepFreeze(match)
+	task.delay(EXPIRATION_SECONDS, function()
+		cachedMatchById[match.matchId] = nil
+	end)
 	getLookupMap(self):SetAsync(match.matchId, match, EXPIRATION_SECONDS)
 end
 
 function MatchLookup.getMatchAsync(self: MatchLookup, matchId: string): Types.Match
+	local cachedMatch = cachedMatchById[matchId]
+	if cachedMatch then
+		return cachedMatch
+	end
 	local match = getLookupMap(self):GetAsync(matchId)
 	if match == nil then
 		error(`match {matchId} not found`)
 	end
-	return match
+	return Utils.deepFreeze(match)
 end
 
 return MatchLookup
