@@ -387,21 +387,18 @@ end
 local function validateTicketData(
 	ticketData: { [string]: any },
 	playerData: { [Types.UserId]: { [string]: any } }
-): { [string]: { [string]: any } }
+)
 	if type(ticketData) ~= "table" then
 		error("ticketData must be a table", 0)
 	end
 	if type(playerData) ~= "table" then
 		error("playerData must be a table of tables keyed by UserId", 0)
 	end
-	local playerDataByUserIdString: { [string]: { [string]: any } } = {}
 	for userId, data in playerData do
 		if type(userId) ~= "number" or type(data) ~= "table" then
 			error("playerData must be a table of tables keyed by UserId", 0)
 		end
-		playerDataByUserIdString[tostring(userId)] = data
 	end
-	return playerDataByUserIdString
 end
 
 function Lobby.addToPoolAsync(
@@ -409,7 +406,11 @@ function Lobby.addToPoolAsync(
 	playerData: { [Types.UserId]: { [string]: any } },
 	ticketData: { [string]: any }
 ): Types.Ticket
-	local playerDataByUserIdString = validateTicketData(ticketData, playerData)
+	validateTicketData(ticketData, playerData)
+	local playerDataByUserIdString: { [string]: { [string]: any } } = {}
+	for userId, data in playerData do
+		playerDataByUserIdString[tostring(userId)] = data
+	end
 	local jsonEncodable = { data = ticketData, playerData = playerDataByUserIdString }
 	local ok, json = pcall(self.httpService.JSONEncode, self.httpService, jsonEncodable)
 	if not ok then
