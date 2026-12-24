@@ -25,6 +25,7 @@ return table.freeze({
 	MAX_MEMORY_STORE_VALUE_BYTES = 32 * 1024,
 	MAX_MESSAGING_SERVICE_MESSAGE_BYTES = 1024,
 	LEADER_LEASE_SECONDS = 30,
+	HEARTBEAT_INTERVAL_SECONDS = 10,
 	-- How long match notifications can be read back from the archive.
 	NOTIFICATION_ARCHIVE_SECONDS = 120,
 	-- Longer than NOTIFICATION_ARCHIVE_SECONDS, since partitions are written before the notifications that name them.
