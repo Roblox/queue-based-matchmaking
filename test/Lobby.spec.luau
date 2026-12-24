@@ -28,9 +28,12 @@ local Lobby = require(ReplicatedStorage.QueueBasedMatchmaking.Lobby)
 local MatchLookup = require(ReplicatedStorage.QueueBasedMatchmaking.MatchLookup)
 local fakes = require(script.Parent.fakes)
 
+local afterEach = JestGlobals.afterEach
+local beforeEach = JestGlobals.beforeEach
 local describe = JestGlobals.describe
 local expect = JestGlobals.expect
 local it = JestGlobals.it
+local jest = JestGlobals.jest
 
 local function newLogger(warnings)
 	return {
@@ -227,5 +230,97 @@ describe("Lobby", function()
 
 		expect(removalsInEra(cloud, 1)).toEqual({ ticket.id })
 		expect(removalsInEra(cloud, 2)).toEqual({ ticket.id })
+	end)
+end)
+
+describe("Lobby holding an expired ticket", function()
+	beforeEach(function()
+		jest.useFakeTimers()
+		jest.setEngineFrameTime(1000 / 60)
+	end)
+
+	afterEach(function()
+		jest.useRealTimers()
+	end)
+
+	-- A started lobby with 5 second tickets and 2 second ticks, and the failures it reports.
+	local function newStartedLobby(cloud)
+		local lobby, failed = newLobby(cloud, {}), {}
+		lobby.options.ticketDurationSeconds = 5
+		lobby.options.tickIntervalSeconds = 2
+		lobby.options.onTicketFailed = function(ticket, reason)
+			table.insert(failed, { ticketId = ticket.id, reason = reason })
+		end
+		lobby:start()
+		return lobby, failed
+	end
+
+	it("fails an expired ticket that is still unsent on the next scan, and holds one that was sent", function()
+		local lobby, failed = newStartedLobby(fakes.newCloud())
+		lobby.options.tickIntervalSeconds = 4
+
+		-- Added before the first era, so it stays unsent.
+		local unsent = lobby:addToPoolAsync({})
+		fakes.advance(6)
+		expect(failed).toEqual({ { ticketId = unsent.id, reason = "Expired" } })
+
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+		local sent = lobby:addToPoolAsync({})
+		-- The hold lasts the 4 second tick, one 10 second heartbeat and 5 seconds more: 19 seconds after the expiry.
+		fakes.advance(5 + 18)
+		expect(#failed).toBe(1)
+		fakes.advance(2)
+		expect(failed[2]).toEqual({ ticketId = sent.id, reason = "Expired" })
+	end)
+
+	it("leaves a held ticket out of the requeue for a new leader, and fails it with Removed when told", function()
+		local cloud = fakes.newCloud()
+		local lobby, failed = newStartedLobby(cloud)
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+		local held, heldCancelling = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
+		lobby.options.ticketDurationSeconds = 300
+		local waiting, cancelling = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
+		lobby:removeFromPoolAsync(heldCancelling.id)
+		lobby:removeFromPoolAsync(cancelling.id)
+		-- 1 second after the two 5 second tickets expired.
+		fakes.advance(6)
+		expect(failed).toEqual({})
+
+		lobby:observeEra(2)
+		local addedIds, cancelledIds = {}, {}
+		local ingest = Ingest.new("pool", cloud.MemoryStoreService, fakes.DateTime, newLogger({}))
+		for _, event in ingest:drainAsync(2, fakes.DateTime.now().UnixTimestampMillis) do
+			if event.t == "TicketAddBatch" then
+				for _, ticket in event.a do
+					table.insert(addedIds, ticket.id)
+				end
+			elseif event.t == "TicketRemovalBatch" then
+				table.move(event.r, 1, #event.r, #cancelledIds + 1, cancelledIds)
+			end
+		end
+		expect(addedIds).toEqual({ waiting.id })
+		expect(cancelledIds).toEqual({ cancelling.id })
+
+		-- The leader's answer to the cancellation asked before the expiry arrives during the hold.
+		lobby:applyCancellation(heldCancelling.id)
+		expect(failed).toEqual({ { ticketId = heldCancelling.id, reason = "Removed" } })
+		fakes.advance(18)
+		expect(failed[2]).toEqual({ ticketId = held.id, reason = "Expired" })
+		expect(lobby.lateMatchHoldUntilMsByTicketId).toEqual({})
+	end)
+
+	it("fails no held ticket after the lobby closes", function()
+		local lobby, failed = newStartedLobby(fakes.newCloud())
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+		lobby:addToPoolAsync({})
+		-- Closed just before the scan that would end the hold, 17 seconds after the ticket's expiry.
+		fakes.advance(5 + 16.8)
+		lobby:close()
+		fakes.advance(2)
+
+		expect(failed).toEqual({})
 	end)
 end)

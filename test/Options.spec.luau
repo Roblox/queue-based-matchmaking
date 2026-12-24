@@ -172,12 +172,32 @@ describe("changing options live", function()
 
 		a.options.ticketDurationSeconds = 20
 		local after = addTicket(a)
-		fakes.advance(30)
+		fakes.advance(45)
 
 		expect(before.durationSeconds).toBe(300)
 		expect(after.durationSeconds).toBe(20)
 		expect(#a.failed).toBe(1)
 		expect(a.failed[1].ticket.id).toBe(after.id)
+		expect(a.failed[1].reason).toBe("Expired")
+	end)
+
+	it("keeps the hold of a ticket that already expired when tickIntervalSeconds changes", function()
+		local a = fakes.newServer(fakes.newCloud(), "a")
+		a.register(never)
+		-- The first ticket starts an era, so the next one is sent to the leader and held after it expires.
+		addTicket(a)
+		fakes.advance(15)
+		a.options.ticketDurationSeconds = 5
+		addTicket(a)
+		-- 2 seconds after the second ticket expired. Its hold for a late match ends 17 seconds after the expiry.
+		fakes.advance(6)
+
+		a.options.tickIntervalSeconds = 60
+		fakes.advance(14.5)
+		expect(a.failed).toEqual({})
+		fakes.advance(1.5)
+
+		expect(#a.failed).toBe(1)
 		expect(a.failed[1].reason).toBe("Expired")
 	end)
 

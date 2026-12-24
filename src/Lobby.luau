@@ -29,6 +29,8 @@ local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
+-- An allowance for the leader to store and publish a match and for this server to read it back.
+local LATE_MATCH_HOLD_MARGIN_SECONDS = 5
 local TICKET_ID_BYTES = 8
 local MAX_TICKET_DATA_BYTES = 31 * 1024
 
@@ -50,6 +52,8 @@ export type Lobby = typeof(setmetatable(
 		pendingCancellationTicketIds: { [string]: boolean },
 		-- Tickets added before the first era. The requeue sends them, so removing one sends nothing.
 		unsentTicketIds: { [string]: boolean },
+		-- Expired tickets kept for a match made before they expired, with the time each one fails.
+		lateMatchHoldUntilMsByTicketId: { [string]: number },
 		currentEra: number?,
 		ingestShardCount: number?,
 		requeueEra: number?,
@@ -83,6 +87,7 @@ function Lobby.new(
 		ticketById = {},
 		pendingCancellationTicketIds = {},
 		unsentTicketIds = {},
+		lateMatchHoldUntilMsByTicketId = {},
 		currentEra = nil,
 		ingestShardCount = nil,
 		requeueEra = nil,
@@ -159,6 +164,7 @@ local function forget(self: Lobby, ticket: Types.Ticket)
 	self.ticketById[ticket.id] = nil
 	self.pendingCancellationTicketIds[ticket.id] = nil
 	self.unsentTicketIds[ticket.id] = nil
+	self.lateMatchHoldUntilMsByTicketId[ticket.id] = nil
 end
 
 local function notifyFailed(self: Lobby, ticket: Types.Ticket, reason: Types.FailureReason)
@@ -175,6 +181,18 @@ local function forgetAndNotifyFailed(self: Lobby, ticket: Types.Ticket, reason: 
 	notifyFailed(self, ticket, reason)
 end
 
+--[[
+	The leader matches a ticket until the moment it expires, and that match can reach this server late: a dropped
+	match message can be recovered from the archive on a heartbeat after the leader's next tick. An expired ticket
+	stays held that long unless it is still marked unsent, so a late match still runs onMatchFound instead of
+	following an "Expired" failure. The hold's end is set once, so changing tickIntervalSeconds doesn't move a hold
+	under way.
+--]]
+local function getLateMatchHoldUntilMs(self: Lobby, expiresAtMs: number): number
+	local recoverySeconds = self.options.tickIntervalSeconds + Constants.HEARTBEAT_INTERVAL_SECONDS
+	return expiresAtMs + (recoverySeconds + LATE_MATCH_HOLD_MARGIN_SECONDS) * 1000
+end
+
 local function expire(self: Lobby, ticket: Types.Ticket)
 	local isUnsent = self.unsentTicketIds[ticket.id]
 	forget(self, ticket)
@@ -187,10 +205,24 @@ end
 local function runExpirationLoopAsync(self: Lobby)
 	while not self.isClosed do
 		task.wait(EXPIRATION_CHECK_INTERVAL_SECONDS)
+		-- A lobby closed during the wait starts and ends no hold.
+		if self.isClosed then
+			break
+		end
 		local now = nowMs(self)
 		local expired = {}
 		for _, ticket in self.ticketById do
-			if now >= ticket.createdAtMs + ticket.durationSeconds * 1000 then
+			local expiresAtMs = ticket.createdAtMs + ticket.durationSeconds * 1000
+			if now < expiresAtMs then
+				continue
+			end
+			local holdUntilMs = self.lateMatchHoldUntilMsByTicketId[ticket.id]
+			-- A ticket still marked unsent was never sent, so no match can be on its way.
+			if holdUntilMs == nil and not self.unsentTicketIds[ticket.id] then
+				holdUntilMs = getLateMatchHoldUntilMs(self, expiresAtMs)
+				self.lateMatchHoldUntilMsByTicketId[ticket.id] = holdUntilMs
+			end
+			if holdUntilMs == nil or now >= holdUntilMs then
 				table.insert(expired, ticket)
 			end
 		end
@@ -209,7 +241,8 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 	-- Starts full, so the first ticket opens a batch.
 	local bytes = math.huge
 	for _, ticket in self.ticketById do
-		if self.pendingCancellationTicketIds[ticket.id] then
+		-- An expired ticket held for a late match is not carried to a new leader.
+		if self.pendingCancellationTicketIds[ticket.id] or self.lateMatchHoldUntilMsByTicketId[ticket.id] then
 			continue
 		end
 		local ticketBytes = Utils.getJsonBytes(ticket, self.httpService) + 1
@@ -233,6 +266,9 @@ local function buildRequeueRemovalBatches(self: Lobby): { Types.TicketRemovalBat
 	local batches: { Types.TicketRemovalBatch } = {}
 	local bytes = math.huge
 	for ticketId in self.pendingCancellationTicketIds do
+		if self.lateMatchHoldUntilMsByTicketId[ticketId] then
+			continue
+		end
 		local ticketIdBytes = Utils.getJsonBytes(ticketId, self.httpService) + 1
 		if bytes + ticketIdBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			local batch: Types.TicketRemovalBatch =
@@ -365,10 +401,11 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 	return ticket
 end
 
--- The ticket stays held until the leader answers with a cancellation or a match.
+-- The ticket stays held until the leader answers with a cancellation or a match. An expired ticket held for a late
+-- match is no longer waiting: the leader stopped matching it, and a removal can't be sent for it.
 function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string)
 	local ticket = self.ticketById[ticketId]
-	if ticket == nil then
+	if ticket == nil or self.lateMatchHoldUntilMsByTicketId[ticketId] then
 		error(`ticket {ticketId} isn't waiting on this server`, 0)
 	elseif self.unsentTicketIds[ticketId] then
 		forgetAndNotifyFailed(self, ticket, "Removed")

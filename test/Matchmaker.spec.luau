@@ -21,6 +21,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local JestGlobals = require(ReplicatedStorage.DevPackages.JestGlobals)
+local NotificationUtils = require(ReplicatedStorage.QueueBasedMatchmaking.NotificationUtils)
 local fakes = require(script.Parent.fakes)
 
 local afterEach = JestGlobals.afterEach
@@ -40,6 +41,35 @@ local function addTicket(server)
 	expect(call.isDone).toBe(true)
 	expect(call.value).toEqual(expect.anything())
 	return call.value
+end
+
+-- Pairs the tickets added on servers a and b, and leaves every other ticket waiting.
+local function pairAAndB(live)
+	local ticketByServer = {}
+	for _, ticket in live do
+		ticketByServer[ticket.data.server] = ticket
+	end
+	if ticketByServer.a and ticketByServer.b then
+		return { { tickets = { ticketByServer.a, ticketByServer.b }, matchData = {} } }
+	end
+	return {}
+end
+
+-- a's ticket has 4 of its 60 seconds left when b's ticket joins, the leader matches the two, and the message that
+-- tells a about the match is lost. c holds a ticket that never matches, so it leads and keeps ticking.
+local function matchTicketAsItExpiresAndDropTheMessage()
+	local cloud = fakes.newCloud()
+	local a, b, c = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b"), fakes.newServer(cloud, "c")
+	a.register(pairAAndB, { ticketDurationSeconds = 60 })
+	b.register(pairAAndB)
+	c.register(pairAAndB)
+	fakes.spawn(c.matchmaker.addToPoolAsync, c.matchmaker, { server = "c" })
+	fakes.advance(20)
+	local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { server = "a" })
+	fakes.advance(56)
+	cloud.dropNext(NotificationUtils.getTopic("pool_Default", NotificationUtils.getShard("a")))
+	fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, { server = "b" })
+	return a, b, add.value
 end
 
 describe("Matchmaker across servers", function()
@@ -279,6 +309,57 @@ describe("Matchmaker across servers", function()
 		expect(#a.failed).toBe(1)
 		expect(a.failed[1].ticket.id).toBe(ticket.id)
 		expect(a.failed[1].reason).toBe("Expired")
+	end)
+
+	it("holds an expired ticket that was sent for a late match, then fails it with Expired", function()
+		local a = fakes.newServer(fakes.newCloud(), "a")
+		a.register(never)
+		-- The first ticket starts an era, so the next one is sent to the leader.
+		addTicket(a)
+		fakes.advance(15)
+		a.options.ticketDurationSeconds = 5
+
+		local ticket = addTicket(a)
+		-- addTicket used 1 of the ticket's 5 seconds. The hold lasts one 2 second tick, one 10 second heartbeat and
+		-- 5 seconds more, and the expiration loop looks every half second.
+		fakes.advance(4 + 16.5)
+		expect(a.failed).toEqual({})
+		fakes.advance(1.5)
+
+		expect(#a.failed).toBe(1)
+		expect(a.failed[1].ticket.id).toBe(ticket.id)
+		expect(a.failed[1].reason).toBe("Expired")
+	end)
+
+	it("runs onMatchFound for a ticket matched just before it expired, when the match message was dropped", function()
+		local a, b = matchTicketAsItExpiresAndDropTheMessage()
+		fakes.advance(60)
+
+		expect(#b.found).toBe(1)
+		expect(#b.found[1].match.ticketIds).toBe(2)
+		expect(a.failed).toEqual({})
+		expect(#a.found).toBe(1)
+		expect(a.found[1].match.matchId).toBe(b.found[1].match.matchId)
+	end)
+
+	it("throws for a removal after the ticket expired, and still runs onMatchFound for a match made before", function()
+		local a, b, ticket = matchTicketAsItExpiresAndDropTheMessage()
+		-- 2 seconds after a's ticket expired. The match is made, and a has not heard of it yet.
+		fakes.advance(6)
+		expect(#b.found).toBe(1)
+		expect(a.found).toEqual({})
+		expect(a.failed).toEqual({})
+
+		local remove = fakes.spawn(a.matchmaker.removeFromPoolAsync, a.matchmaker, ticket.id)
+		expect(remove.isDone).toBe(true)
+		expect(remove.ok).toBe(false)
+		expect((string.find(remove.value, "isn't waiting on this server", 1, true))).never.toBeNil()
+		fakes.advance(54)
+
+		expect(a.failed).toEqual({})
+		expect(#a.found).toBe(1)
+		expect(a.found[1].ticket.id).toBe(ticket.id)
+		expect(a.found[1].match.matchId).toBe(b.found[1].match.matchId)
 	end)
 
 	it("logs the stats to analytics on the leader's heartbeats only", function()

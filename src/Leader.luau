@@ -34,7 +34,6 @@ local MAX_ELECTION_POLLS_PER_SECOND = 150
 local HISTORY_LOAD_ATTEMPTS = 3
 local HISTORY_LOAD_RETRY_DELAY_SECONDS = 0.5
 local RENEW_INTERVAL_SECONDS = 10
-local HEARTBEAT_INTERVAL_SECONDS = 10
 
 local Leader = {}
 Leader.__index = Leader
@@ -445,7 +444,7 @@ local function runHeartbeatLoopAsync(self: Leader, era: number)
 		if holdsLease(self) then
 			self.publisher:publishHeartbeatAsync(era, self.gen, self.stats, self.ingest:getShardCount())
 		end
-		task.wait(HEARTBEAT_INTERVAL_SECONDS)
+		task.wait(Constants.HEARTBEAT_INTERVAL_SECONDS)
 	end
 end
 
