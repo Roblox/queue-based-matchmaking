@@ -116,7 +116,6 @@ local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 	local logger = newLogger(warnings, infos)
 	local receiver = NotificationReceiver.new(
 		"pool",
-		lobbyId,
 		{
 			onMatch = function(match)
 				received.matchIds[match.matchId] = (received.matchIds[match.matchId] or 0) + 1
@@ -134,7 +133,7 @@ local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 		logger
 	)
 	receiver:start()
-	receiver:setNeeded(true)
+	receiver:setNeeded(lobbyId, true)
 	fakes.advance(1)
 	return received, receiver
 end
@@ -142,7 +141,7 @@ end
 -- Returns everything tryWaitUntilReadyAsync returns, once it does.
 local function waitUntilReady(receiver)
 	return fakes.spawn(function()
-		return { receiver:tryWaitUntilReadyAsync() }
+		return { receiver:tryWaitUntilReadyAsync("a") }
 	end)
 end
 
@@ -201,6 +200,31 @@ describe("Notifications", function()
 		fakes.advance(5)
 
 		expect(count(received.matchIds)).toBe(0)
+	end)
+
+	it("receives each needed lobby id's matches on its own shard, until the lobby id isn't needed", function()
+		local cloud, warnings = fakes.newCloud(), {}
+		local other = "b"
+		while NotificationUtils.getShard(other) == NotificationUtils.getShard("a") do
+			other ..= "b"
+		end
+		local received, receiver = newReceiver(cloud, warnings, "a")
+		local leader = newLeader(cloud, warnings)
+		receiver:setNeeded(other, true)
+		fakes.advance(1)
+
+		leader.publishTick(1, { { matchId = "theirs", lobbyId = other } })
+		fakes.advance(5)
+		expect(received.matchIds).toEqual({ theirs = 1 })
+
+		receiver:setNeeded(other, false)
+		fakes.advance(6)
+		leader.publishTick(2, { { matchId = "late", lobbyId = other } })
+		leader.publishTick(3, { { matchId = "mine", lobbyId = "a" } })
+		fakes.advance(5)
+
+		expect(received.matchIds).toEqual({ theirs = 1, mine = 1 })
+		expect(warnings).toEqual({})
 	end)
 
 	it("recovers a dropped match message after the next tick", function()
@@ -369,12 +393,12 @@ describe("Notifications", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received, receiver = newReceiver(cloud, warnings, "a")
 			local leader = newLeader(cloud, warnings)
-			receiver:setNeeded(false)
+			receiver:setNeeded("a", false)
 			fakes.advance(6)
 			leader.publishTick(1, { { matchId = "before", lobbyId = "a" } })
 			leader.publishTick(2, {})
 
-			receiver:setNeeded(true)
+			receiver:setNeeded("a", true)
 			local ready = waitUntilReady(receiver)
 			fakes.advance(1)
 			expect(ready.value).toEqual({ true })
@@ -388,11 +412,11 @@ describe("Notifications", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received, receiver = newReceiver(cloud, warnings, "a")
 
-			receiver:setNeeded(false)
+			receiver:setNeeded("a", false)
 			fakes.advance(2)
 			-- Resubscribing would fail, so a match only arrives on the subscription that was kept.
 			cloud.failNext("SubscribeAsync", 1000)
-			receiver:setNeeded(true)
+			receiver:setNeeded("a", true)
 			newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "a" } })
 			fakes.advance(5)
 
@@ -404,10 +428,10 @@ describe("Notifications", function()
 			local cloud, warnings = fakes.newCloud(), {}
 			local received, receiver = newReceiver(cloud, warnings, "a")
 
-			receiver:setNeeded(false)
+			receiver:setNeeded("a", false)
 			fakes.advance(6)
 			cloud.failNext("SubscribeAsync", 1000)
-			receiver:setNeeded(true)
+			receiver:setNeeded("a", true)
 			newLeader(cloud, warnings).publishTick(1, { { matchId = "m", lobbyId = "a" } })
 			fakes.advance(5)
 
@@ -431,7 +455,7 @@ describe("Notifications", function()
 			-- The check's read of tick 3 is slow, and the topic unsubscribes while it's in flight.
 			cloud.waitNext("GetAsync", 10)
 			leader.publishTick(4, {})
-			receiver:setNeeded(false)
+			receiver:setNeeded("a", false)
 			fakes.advance(12)
 
 			expect(cloud.countReads("mm_notifs_archive_pool_1_3")).toBe(1)
