@@ -46,7 +46,7 @@ local function newLobby(cloud, warnings)
 	local logger = newLogger(warnings)
 	local store = cloud.MemoryStoreService
 	return Lobby.new(
-		{ ticketDurationSeconds = 300 } :: any,
+		{ ticketDurationSeconds = 300, playerLeaveBehavior = "RemoveTicket" } :: any,
 		Ingest.new("pool", store, fakes.DateTime, logger),
 		MatchLookup.new(store),
 		{ onTicketsUpdated = function() end },
@@ -83,9 +83,22 @@ local function removalsInEra(cloud, era: number): { string }
 			table.insert(ticketIds, event.r)
 		elseif event.t == "TicketRemovalBatch" then
 			table.move(event.r, 1, #event.r, #ticketIds + 1, ticketIds)
+			table.move(event.p, 1, #event.p, #ticketIds + 1, ticketIds)
 		end
 	end
 	return ticketIds
+end
+
+-- The removal batches era's leader would drain.
+local function removalBatchesInEra(cloud, era: number): { any }
+	local ingest = Ingest.new("pool", cloud.MemoryStoreService, fakes.DateTime, newLogger({}))
+	local batches = {}
+	for _, event in ingest:drainAsync(era, fakes.DateTime.now().UnixTimestampMillis) do
+		if event.t == "TicketRemovalBatch" then
+			table.insert(batches, event)
+		end
+	end
+	return batches
 end
 
 describe("Lobby", function()
@@ -226,6 +239,47 @@ describe("Lobby", function()
 		end
 		expect(addedIds).toEqual({ waiting.id })
 		expect(cancelledIds).toEqual({ cancelling.id })
+	end)
+
+	it("requeues its unanswered removals in one event, split by reason", function()
+		local cloud = fakes.newCloud()
+		local lobby = newLobby(cloud, {})
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+		local cancelled, left = lobby:addToPoolAsync({}, {}), lobby:addToPoolAsync({ [1] = {} }, {})
+		lobby:removeFromPoolAsync(cancelled.id)
+		lobby:handlePlayerRemoving(1)
+
+		lobby:observeEra(2)
+
+		local batches = removalBatchesInEra(cloud, 2)
+		expect(#batches).toBe(1)
+		expect(batches[1].r).toEqual({ cancelled.id })
+		expect(batches[1].p).toEqual({ left.id })
+		expect(batches[1].b).toBe(true)
+	end)
+
+	it("removes its tickets with players in one event that asks for no answer when it closes", function()
+		local cloud, warnings = fakes.newCloud(), {}
+		local lobby = newLobby(cloud, warnings)
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+		local first, second = lobby:addToPoolAsync({ [1] = {} }, {}), lobby:addToPoolAsync({ [2] = {} }, {})
+		lobby:addToPoolAsync({}, {})
+
+		lobby:closeAsync()
+
+		local batches = removalBatchesInEra(cloud, 1)
+		expect(#batches).toBe(1)
+		local expectedIds = { first.id, second.id }
+		table.sort(expectedIds)
+		table.sort(batches[1].r)
+		expect(batches[1].r).toEqual(expectedIds)
+		expect(batches[1].p).toEqual({})
+		expect(batches[1].b).toBe(false)
+		-- The ticket without players stays.
+		expect(lobby:hasTickets()).toBe(true)
+		expect(warnings).toEqual({})
 	end)
 
 	it("resends a removal to an era that started while it was sending", function()

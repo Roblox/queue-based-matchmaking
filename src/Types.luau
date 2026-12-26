@@ -54,9 +54,11 @@ export type Match = {
 	matchData: { [string]: any },
 }
 
-export type FailureReason = "Expired" | "Removed"
+export type FailureReason = "Expired" | "Cancelled" | "PlayerLeft"
 
 export type LogLevel = "Info" | "Warn" | "None"
+
+export type PlayerLeaveBehavior = "RemoveTicket" | "None"
 
 export type MatchmakerOptions = {
 	matchFunction: (live: { Ticket }) -> { MatchProposal },
@@ -65,6 +67,7 @@ export type MatchmakerOptions = {
 	tickIntervalSeconds: number?,
 	ticketDurationSeconds: number?,
 	logLevel: LogLevel?,
+	playerLeaveBehavior: PlayerLeaveBehavior?,
 }
 
 export type Options = {
@@ -74,6 +77,7 @@ export type Options = {
 	tickIntervalSeconds: number,
 	ticketDurationSeconds: number,
 	logLevel: LogLevel,
+	playerLeaveBehavior: PlayerLeaveBehavior,
 }
 
 export type Stats = {
@@ -154,22 +158,27 @@ export type TicketRemoval = {
 	e: number,
 	o: string, -- lobbyId
 	b: boolean, -- shouldBroadcast: whether the leader publishes the removal to the lobby
+	f: FailureReason?, -- failureReason: what onTicketFailed gets once the removal is broadcast
 }
 
--- Requeues a server's pending cancellations for a new leader.
+-- Several of a server's removals in one event: its unanswered removals for a new leader, or the tickets it removes
+-- by unregistering.
 export type TicketRemovalBatch = {
 	t: "TicketRemovalBatch", -- type
 	r: { string }, -- ticketIds
+	p: { string }, -- playerLeftTicketIds: removed because a player left
 	e: number, -- expiresAtMs: when the last of the removed tickets expires
 	o: string, -- lobbyId
+	b: boolean, -- shouldBroadcast: whether the leader publishes the removals to the lobby
 }
 
 export type IngestEvent = TicketAdd | TicketAddBatch | TicketRemoval | TicketRemovalBatch
 
--- A chunk of a tick's matches and cancelled tickets that fits in one MemoryStore value.
+-- A chunk of a tick's matches and removed tickets that fits in one MemoryStore value.
 export type Partition = {
 	matches: { Match },
-	cancelled: { string }, -- ticket ids
+	cancelled: { string }, -- ticket ids removed with removeFromPoolAsync
+	playerLeft: { string }, -- ticket ids removed because a player left
 }
 
 return {}

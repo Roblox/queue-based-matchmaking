@@ -49,7 +49,7 @@ NotificationReceiver.__index = NotificationReceiver
 
 export type Listener = {
 	onMatch: (Types.Match) -> (),
-	onCancelled: (ticketId: string) -> (),
+	onTicketFailed: (ticketId: string, reason: Types.FailureReason) -> (),
 	-- isNewest is whether the message is the newest of its kind this server has received.
 	onMatchNotification: (notification: Types.MatchNotification, isNewest: boolean) -> (),
 	onHeartbeat: (heartbeat: Types.Heartbeat, isNewest: boolean) -> (),
@@ -245,7 +245,10 @@ local function applyMatchesAsync(self: NotificationReceiver, key: MessageKey, pa
 		self.listener.onMatch(Utils.deepFreeze(match))
 	end
 	for _, ticketId in partition.cancelled do
-		self.listener.onCancelled(ticketId)
+		self.listener.onTicketFailed(ticketId, "Cancelled")
+	end
+	for _, ticketId in partition.playerLeft do
+		self.listener.onTicketFailed(ticketId, "PlayerLeft")
 	end
 end
 
@@ -261,7 +264,7 @@ local function retryPendingPartitions(self: NotificationReceiver)
 	end
 end
 
--- The listener ignores matches and cancellations for tickets it doesn't hold, so delivering one twice is harmless.
+-- The listener ignores matches and removals for tickets it doesn't hold, so delivering one twice is harmless.
 local function dispatchMatches(self: NotificationReceiver, notification: Types.MatchNotification)
 	local key = notification.k
 	local ok, bloom = pcall(self.encodingService.Base64Decode, self.encodingService, buffer.fromstring(notification.b))

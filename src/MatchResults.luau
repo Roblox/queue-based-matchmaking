@@ -63,9 +63,10 @@ end
 local function partitionResults(
 	self: MatchResults,
 	matches: { Types.Match },
-	cancelledTicketIds: { string }
+	cancelledTicketIds: { string },
+	playerLeftTicketIds: { string }
 ): ({ Types.Partition }, { Types.Match })
-	local emptyPartitionBytes = Utils.getJsonBytes({ m = {}, c = {} }, self.httpService)
+	local emptyPartitionBytes = Utils.getJsonBytes({ m = {}, c = {}, p = {} }, self.httpService)
 	local partitions: { Types.Partition } = {}
 	local oversized = {}
 	local bytes, ticketCount = 0, 0
@@ -84,7 +85,7 @@ local function partitionResults(
 			ticketCount += itemTicketCount
 			return current
 		end
-		local partition: Types.Partition = { matches = {}, cancelled = {} }
+		local partition: Types.Partition = { matches = {}, cancelled = {}, playerLeft = {} }
 		table.insert(partitions, partition)
 		bytes = emptyPartitionBytes + itemBytes
 		ticketCount = itemTicketCount
@@ -98,9 +99,12 @@ local function partitionResults(
 			table.insert(oversized, match)
 		end
 	end
+	-- A ticket id always fits.
 	for _, ticketId in cancelledTicketIds do
-		-- A ticket id always fits.
 		table.insert((reserve(ticketId, 1) :: Types.Partition).cancelled, ticketId)
+	end
+	for _, ticketId in playerLeftTicketIds do
+		table.insert((reserve(ticketId, 1) :: Types.Partition).playerLeft, ticketId)
 	end
 	return partitions, oversized
 end
@@ -112,10 +116,10 @@ local function writePartitionAsync(
 	partitionNumber: number,
 	partition: Types.Partition
 )
-	-- m: matches, c: cancelled
+	-- m: matches, c: cancelled, p: playerLeft
 	getResultMap(self, era, gen):SetAsync(
 		tostring(partitionNumber),
-		{ m = partition.matches, c = partition.cancelled },
+		{ m = partition.matches, c = partition.cancelled, p = partition.playerLeft },
 		Constants.MATCH_RESULTS_SECONDS
 	)
 end
@@ -126,9 +130,10 @@ function MatchResults.writeAsync(
 	era: number,
 	gen: number,
 	matches: { Types.Match },
-	cancelledTicketIds: { string }
+	cancelledTicketIds: { string },
+	playerLeftTicketIds: { string }
 ): { [number]: Types.Partition }
-	local partitions, oversized = partitionResults(self, matches, cancelledTicketIds)
+	local partitions, oversized = partitionResults(self, matches, cancelledTicketIds, playerLeftTicketIds)
 	for _, match in oversized do
 		self.logger:Warn(`dropping match {match.matchId}: it doesn't fit in one 32KB partition`)
 	end
@@ -162,7 +167,7 @@ function MatchResults.getPartitionAsync(
 	partitionNumber: number
 ): Types.Partition?
 	local value = getResultMap(self, era, gen):GetAsync(tostring(partitionNumber))
-	return if value then { matches = value.m, cancelled = value.c } else nil
+	return if value then { matches = value.m, cancelled = value.c, playerLeft = value.p } else nil
 end
 
 return MatchResults

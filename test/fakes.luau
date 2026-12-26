@@ -345,6 +345,7 @@ function fakes.newServer(cloud, jobId: string)
 		analyticsEvents = {} :: { any },
 		closeCallbacks = {} :: { () -> () },
 		restartScheduledCallbacks = {} :: { (...any) -> () },
+		playerRemovingCallbacks = {} :: { (...any) -> () },
 		matchmaker = nil :: any,
 		-- The table passed to register, which a test can assign to like a game changing options live.
 		options = nil :: any,
@@ -367,6 +368,19 @@ function fakes.newServer(cloud, jobId: string)
 			GetPlayers = function()
 				return server.players
 			end,
+			PlayerRemoving = {
+				Connect = function(_, callback: (...any) -> ())
+					table.insert(server.playerRemovingCallbacks, callback)
+					return {
+						Disconnect = function()
+							local index = table.find(server.playerRemovingCallbacks, callback)
+							if index then
+								table.remove(server.playerRemovingCallbacks, index)
+							end
+						end,
+					}
+				end,
+			},
 		},
 		DateTime = fakes.DateTime,
 		game = {
@@ -420,6 +434,13 @@ function fakes.newServer(cloud, jobId: string)
 		local restartAt = { UnixTimestampMillis = os.clock() * 1000 + 60 * 1000 }
 		for _, callback in table.clone(server.restartScheduledCallbacks) do
 			task.spawn(callback, restartAt, Enum.CloseReason.DeveloperUpdate, {})
+		end
+	end
+
+	-- Fires PlayerRemoving for a player with this user id.
+	function server.removePlayer(userId: number)
+		for _, callback in table.clone(server.playerRemovingCallbacks) do
+			callback({ UserId = userId })
 		end
 	end
 

@@ -183,8 +183,10 @@ function NotificationPublisher.plan(
 				addPair(lobbyIdByTicketId[ticketId])
 			end
 		end
-		for _, ticketId in partition.cancelled do
-			addPair(lobbyIdByTicketId[ticketId])
+		for _, ticketIds in { partition.cancelled, partition.playerLeft } do
+			for _, ticketId in ticketIds do
+				addPair(lobbyIdByTicketId[ticketId])
+			end
 		end
 	end
 	for shard, pairs in pairsByShard do

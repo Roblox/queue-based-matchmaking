@@ -48,8 +48,8 @@ export type Leader = typeof(setmetatable(
 		results: MatchResults.MatchResults,
 		publisher: NotificationPublisher.NotificationPublisher,
 		history: MatchHistory.MatchHistory,
-		-- Cancelled tickets whose lobby hasn't been told yet.
-		cancelledLobbyIdByTicketId: { [string]: string },
+		-- Removed tickets whose lobby hasn't been told yet.
+		pendingRemovalByTicketId: { [string]: { lobbyId: string, reason: Types.FailureReason } },
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
 		stats: Types.Stats,
@@ -93,7 +93,7 @@ function Leader.new(
 		httpService = httpService,
 		dateTime = dateTime,
 		logger = logger,
-		cancelledLobbyIdByTicketId = {},
+		pendingRemovalByTicketId = {},
 		isEligible = false,
 		lastLeaderSeenAtMs = nil,
 		stats = {
@@ -124,7 +124,7 @@ local function bootstrapAsync(self: Leader, era: number)
 		return self.history:loadAsync()
 	end, HISTORY_LOAD_ATTEMPTS, HISTORY_LOAD_RETRY_DELAY_SECONDS)
 	self.pool = Pool.new()
-	self.cancelledLobbyIdByTicketId = {}
+	self.pendingRemovalByTicketId = {}
 	self.ingest:reset(history.ingestShardCount)
 	for _, ticketId in history.closedTicketIds do
 		self.pool:remove(ticketId, history.untilMs)
@@ -241,14 +241,14 @@ local function tryCommitAsync(
 	joins: number,
 	tickAtMs: number
 ): boolean
-	local cancelledTicketIds = {}
-	for ticketId in self.cancelledLobbyIdByTicketId do
-		table.insert(cancelledTicketIds, ticketId)
+	local cancelledTicketIds, playerLeftTicketIds = {}, {}
+	for ticketId, removal in self.pendingRemovalByTicketId do
+		table.insert(if removal.reason == "PlayerLeft" then playerLeftTicketIds else cancelledTicketIds, ticketId)
 	end
-	local written = self.results:writeAsync(era, gen, matches, cancelledTicketIds)
+	local written = self.results:writeAsync(era, gen, matches, cancelledTicketIds, playerLeftTicketIds)
 	local matchedTicketIds = {}
-	local publishedCancelledTicketIds = {}
-	-- Matched or cancelled. History keeps both, so the next leader ignores a requeue of either.
+	local publishedRemovedTicketIds = {}
+	-- Matched or removed. History keeps both, so the next leader ignores a requeue of either.
 	local closedTicketIds = {}
 	local lobbyIdByTicketId: { [string]: string } = {}
 	for _, partition in written do
@@ -260,10 +260,12 @@ local function tryCommitAsync(
 				lobbyIdByTicketId[ticketId] = (self.pool:getTicket(ticketId) :: Types.PoolTicket).lobbyId
 			end
 		end
-		for _, ticketId in partition.cancelled do
-			table.insert(publishedCancelledTicketIds, ticketId)
-			table.insert(closedTicketIds, ticketId)
-			lobbyIdByTicketId[ticketId] = self.cancelledLobbyIdByTicketId[ticketId]
+		for _, ticketIds in { partition.cancelled, partition.playerLeft } do
+			for _, ticketId in ticketIds do
+				table.insert(publishedRemovedTicketIds, ticketId)
+				table.insert(closedTicketIds, ticketId)
+				lobbyIdByTicketId[ticketId] = self.pendingRemovalByTicketId[ticketId].lobbyId
+			end
 		end
 	end
 	updateStats(self, matchedTicketIds, joins, tickAtMs)
@@ -285,8 +287,8 @@ local function tryCommitAsync(
 		self.pool:remove(ticketId, expiresAtMs)
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
 	end
-	for _, ticketId in publishedCancelledTicketIds do
-		self.cancelledLobbyIdByTicketId[ticketId] = nil
+	for _, ticketId in publishedRemovedTicketIds do
+		self.pendingRemovalByTicketId[ticketId] = nil
 	end
 	local results = Utils.runAllAsync({
 		function()
@@ -304,13 +306,20 @@ local function tryCommitAsync(
 	return true
 end
 
-local function removeTicket(self: Leader, removal: Types.TicketRemoval)
-	if not removal.b then
-		self.pool:remove(removal.r, removal.e)
-	elseif not self.pool:isTombstoned(removal.r) then
+-- With a reason, the lobby is told once the ticket is removed. Without one, the removal isn't answered.
+local function removeTicket(
+	self: Leader,
+	ticketId: string,
+	expiresAtMs: number,
+	lobbyId: string,
+	reason: Types.FailureReason?
+)
+	if reason == nil then
+		self.pool:remove(ticketId, expiresAtMs)
+	elseif not self.pool:isTombstoned(ticketId) then
 		-- A ticket that already matched stays matched.
-		self.pool:remove(removal.r, removal.e)
-		self.cancelledLobbyIdByTicketId[removal.r] = removal.o
+		self.pool:remove(ticketId, expiresAtMs)
+		self.pendingRemovalByTicketId[ticketId] = { lobbyId = lobbyId, reason = reason }
 	end
 end
 
@@ -330,10 +339,13 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 			end
 		elseif event.t == "TicketRemovalBatch" then
 			for _, ticketId in event.r do
-				removeTicket(self, { t = "TicketRemoval", r = ticketId, e = event.e, o = event.o, b = true })
+				removeTicket(self, ticketId, event.e, event.o, if event.b then "Cancelled" else nil)
+			end
+			for _, ticketId in event.p do
+				removeTicket(self, ticketId, event.e, event.o, if event.b then "PlayerLeft" else nil)
 			end
 		else
-			removeTicket(self, event)
+			removeTicket(self, event.r, event.e, event.o, if event.b then event.f else nil)
 		end
 	end
 	self.pool:expireTickets(nowMs)

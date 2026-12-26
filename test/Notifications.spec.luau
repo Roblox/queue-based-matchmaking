@@ -78,13 +78,13 @@ local function newLeader(cloud, warnings)
 	)
 	local leader = {}
 	-- matches is a list of { matchId, lobbyId }, one ticket each. Each tick is followed by a heartbeat.
-	-- cancelled is a list of { ticketId, lobbyId }.
+	-- cancelled is a list of { ticketId, lobbyId, reason }. reason defaults to "Cancelled".
 	function leader.publishTick(
 		gen: number,
 		matches: { { matchId: string, lobbyId: string } },
-		cancelled: { { ticketId: string, lobbyId: string } }?
+		cancelled: { { ticketId: string, lobbyId: string, reason: Types.FailureReason? } }?
 	)
-		local tickCancelled: { { ticketId: string, lobbyId: string } } = cancelled or {}
+		local tickCancelled: { { ticketId: string, lobbyId: string, reason: Types.FailureReason? } } = cancelled or {}
 		local call = fakes.spawn(function()
 			local lobbyIdByTicketId: { [string]: string }, tickMatches = {}, {}
 			for _, match in matches do
@@ -92,12 +92,15 @@ local function newLeader(cloud, warnings)
 				lobbyIdByTicketId[ticketId] = match.lobbyId
 				table.insert(tickMatches, { matchId = match.matchId, ticketIds = { ticketId }, matchData = {} })
 			end
-			local cancelledTicketIds = {}
+			local cancelledTicketIds, playerLeftTicketIds = {}, {}
 			for _, ticket in tickCancelled do
 				lobbyIdByTicketId[ticket.ticketId] = ticket.lobbyId
-				table.insert(cancelledTicketIds, ticket.ticketId)
+				table.insert(
+					if ticket.reason == "PlayerLeft" then playerLeftTicketIds else cancelledTicketIds,
+					ticket.ticketId
+				)
 			end
-			local partitions = results:writeAsync(ERA, gen, tickMatches, cancelledTicketIds)
+			local partitions = results:writeAsync(ERA, gen, tickMatches, cancelledTicketIds, playerLeftTicketIds)
 			local stats = { lobbyCount = gen, ticketCount = 0 }
 			local plan = publisher:plan(ERA, gen, partitions, lobbyIdByTicketId, 1)
 			publisher:archiveAsync(plan)
@@ -112,7 +115,7 @@ end
 
 -- A lobby server's side for lobbyId. Counts how many times each match id arrives.
 local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
-	local received = { matchIds = {} :: { [string]: number }, cancelledTicketIds = {} :: { string } }
+	local received = { matchIds = {} :: { [string]: number }, failureReasonByTicketId = {} :: { [string]: string } }
 	local logger = newLogger(warnings, infos)
 	local receiver = NotificationReceiver.new(
 		"pool",
@@ -121,8 +124,8 @@ local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 			onMatch = function(match)
 				received.matchIds[match.matchId] = (received.matchIds[match.matchId] or 0) + 1
 			end,
-			onCancelled = function(ticketId)
-				table.insert(received.cancelledTicketIds, ticketId)
+			onTicketFailed = function(ticketId, reason)
+				received.failureReasonByTicketId[ticketId] = reason
 			end,
 			onMatchNotification = function() end,
 			onHeartbeat = function() end,
@@ -183,13 +186,16 @@ describe("Notifications", function()
 		expect(warnings).toEqual({})
 	end)
 
-	it("delivers a cancelled ticket's id to the lobby holding the ticket", function()
+	it("delivers a removed ticket's id and reason to the lobby holding the ticket", function()
 		local cloud, warnings = fakes.newCloud(), {}
 		local received = newReceiver(cloud, warnings, "a")
 
-		newLeader(cloud, warnings).publishTick(1, {}, { { ticketId = "t", lobbyId = "a" } })
+		newLeader(cloud, warnings).publishTick(1, {}, {
+			{ ticketId = "t", lobbyId = "a" },
+			{ ticketId = "left", lobbyId = "a", reason = "PlayerLeft" :: Types.FailureReason },
+		})
 
-		expect(received.cancelledTicketIds).toEqual({ "t" })
+		expect(received.failureReasonByTicketId).toEqual({ t = "Cancelled", left = "PlayerLeft" })
 		expect(warnings).toEqual({})
 	end)
 

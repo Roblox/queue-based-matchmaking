@@ -35,6 +35,11 @@ local Utils = require(script.Parent.Utils)
 local Matchmaker = {}
 Matchmaker.__index = Matchmaker
 
+type PendingAdd = {
+	playerData: { [Types.UserId]: { [string]: any } },
+	hasPlayerLeft: boolean,
+}
+
 export type Matchmaker = typeof(setmetatable(
 	{} :: {
 		poolName: string,
@@ -44,8 +49,12 @@ export type Matchmaker = typeof(setmetatable(
 		receiver: NotificationReceiver.NotificationReceiver,
 		election: LeaderElection.LeaderElection,
 		restartScheduledConnection: RBXScriptConnection?,
+		playerRemovingConnection: RBXScriptConnection?,
+		players: any,
 		root: any,
-		pendingAddCount: number,
+		options: Types.Options,
+		-- Adds waiting to subscribe. Their tickets don't exist yet, so a player leaving is recorded here instead.
+		pendingAdds: { [PendingAdd]: boolean },
 		closeState: "Open" | "Closing" | "Closed",
 		closeWaiters: { thread },
 	},
@@ -57,7 +66,7 @@ local isBoundToClose = false
 
 -- Matches are addressed to this server's lobby id, so it only receives them while it holds or is adding tickets.
 local function updateSubscription(self: Matchmaker)
-	self.receiver:setNeeded(self.lobby:hasTickets() or self.pendingAddCount > 0)
+	self.receiver:setNeeded(self.lobby:hasTickets() or next(self.pendingAdds) ~= nil)
 end
 
 local function handleTicketsUpdated(self: Matchmaker, live: { Types.Ticket })
@@ -148,8 +157,8 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		onMatch = function(match)
 			lobby:applyMatch(match)
 		end,
-		onCancelled = function(ticketId)
-			lobby:applyCancellation(ticketId)
+		onTicketFailed = function(ticketId, reason)
+			lobby:applyTicketFailed(ticketId, reason)
 		end,
 		onMatchNotification = function(notification, isNewest)
 			handleMatchNotification(matchmaker, notification, isNewest)
@@ -167,8 +176,11 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		receiver = receiver,
 		election = election,
 		restartScheduledConnection = nil,
+		playerRemovingConnection = nil,
+		players = services.Players,
 		root = root,
-		pendingAddCount = 0,
+		options = options,
+		pendingAdds = {},
 		closeState = "Open" :: "Open" | "Closing" | "Closed",
 		closeWaiters = {},
 	}, Matchmaker)
@@ -183,8 +195,21 @@ local function watchRestartSchedule(self: Matchmaker)
 	end)
 end
 
+local function watchPlayersLeaving(self: Matchmaker)
+	self.playerRemovingConnection = self.players.PlayerRemoving:Connect(function(player: Player)
+		for pendingAdd in self.pendingAdds do
+			-- playerData isn't validated until the lobby creates the ticket.
+			if type(pendingAdd.playerData) == "table" and pendingAdd.playerData[player.UserId] then
+				pendingAdd.hasPlayerLeft = true
+			end
+		end
+		self.lobby:handlePlayerRemoving(player.UserId)
+	end)
+end
+
 local function start(self: Matchmaker)
 	watchRestartSchedule(self)
+	watchPlayersLeaving(self)
 	self.receiver:start()
 	self.lobby:start()
 	self.leader:start()
@@ -203,8 +228,19 @@ local function closeAsync(self: Matchmaker)
 		self.restartScheduledConnection:Disconnect()
 		self.restartScheduledConnection = nil
 	end
-	self.lobby:close()
-	self.leader:closeAsync()
+	if self.playerRemovingConnection then
+		self.playerRemovingConnection:Disconnect()
+		self.playerRemovingConnection = nil
+	end
+	-- Together, so sending the lobby's removals doesn't hold up releasing leadership.
+	Utils.runAllAsync({
+		function()
+			self.lobby:closeAsync()
+		end,
+		function()
+			self.leader:closeAsync()
+		end,
+	})
 	self.receiver:close()
 	self.closeState = "Closed"
 	for _, waiter in self.closeWaiters do
@@ -222,16 +258,19 @@ function Matchmaker.addToPoolAsync(
 		error(`pool {self.poolName} is unregistered`, 2)
 	end
 	-- A match can arrive as soon as the ticket is sent, so subscribe before adding it.
-	self.pendingAddCount += 1
+	local pendingAdd: PendingAdd = { playerData = playerData, hasPlayerLeft = false }
+	self.pendingAdds[pendingAdd] = true
 	updateSubscription(self)
 	local ready, reason = self.receiver:tryWaitUntilReadyAsync()
 	local ok: boolean, result: any
-	if ready then
-		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, playerData, ticketData)
-	else
+	if not ready then
 		ok, result = false, `not subscribed to match notifications: {reason}`
+	elseif pendingAdd.hasPlayerLeft and self.options.playerLeaveBehavior == "RemoveTicket" then
+		ok, result = false, "a player on the ticket left while it was being added"
+	else
+		ok, result = pcall(self.lobby.addToPoolAsync, self.lobby, playerData, ticketData)
 	end
-	self.pendingAddCount -= 1
+	self.pendingAdds[pendingAdd] = nil
 	updateSubscription(self)
 	if not ok then
 		error(result, 2)
