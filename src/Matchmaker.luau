@@ -150,6 +150,7 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		jobId,
 		httpService,
 		services.EncodingService,
+		services.Players,
 		dateTime,
 		newLogger("lobby")
 	)

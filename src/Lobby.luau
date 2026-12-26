@@ -60,6 +60,7 @@ export type Lobby = typeof(setmetatable(
 		jobId: string,
 		httpService: HttpService,
 		encodingService: any,
+		players: any,
 		dateTime: typeof(DateTime),
 		logger: Services.Logger,
 	},
@@ -74,6 +75,7 @@ function Lobby.new(
 	jobId: string,
 	httpService: HttpService,
 	encodingService: any,
+	players: any,
 	dateTime: typeof(DateTime),
 	logger: Services.Logger
 ): Lobby
@@ -94,6 +96,7 @@ function Lobby.new(
 		jobId = jobId,
 		httpService = httpService,
 		encodingService = encodingService,
+		players = players,
 		dateTime = dateTime,
 		logger = logger,
 	}, Lobby)
@@ -446,7 +449,11 @@ function Lobby.hasTickets(self: Lobby): boolean
 	return next(self.ticketById) ~= nil
 end
 
-local function validateTicketData(ticketData: { [string]: any }, playerData: { [Types.UserId]: { [string]: any } })
+local function validateTicketData(
+	self: Lobby,
+	ticketData: { [string]: any },
+	playerData: { [Types.UserId]: { [string]: any } }
+)
 	if type(ticketData) ~= "table" then
 		error("ticketData must be a table", 0)
 	end
@@ -458,6 +465,12 @@ local function validateTicketData(ticketData: { [string]: any }, playerData: { [
 			error("playerData must be a table of tables keyed by UserId", 0)
 		end
 	end
+	-- The module can only track players who are on this server.
+	for userId in playerData do
+		if self.players:GetPlayerByUserId(userId) == nil then
+			error(`player {userId} is not on this server`, 0)
+		end
+	end
 end
 
 function Lobby.addToPoolAsync(
@@ -465,7 +478,7 @@ function Lobby.addToPoolAsync(
 	playerData: { [Types.UserId]: { [string]: any } },
 	ticketData: { [string]: any }
 ): Types.Ticket
-	validateTicketData(ticketData, playerData)
+	validateTicketData(self, ticketData, playerData)
 	local jsonEncodableTicket = Utils.toJsonEncodableTicket({
 		id = generateId(self, TICKET_ID_BYTES),
 		createdAtMs = nowMs(self),

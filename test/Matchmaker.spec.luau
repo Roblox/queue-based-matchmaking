@@ -212,7 +212,24 @@ describe("Matchmaker across servers", function()
 		expect(add.ok).toBe(false)
 		expect(add.value).toBe("a player on the ticket left while it was being added")
 		expect(a.matchmaker.lobby:hasTickets()).toBe(false)
+		a.addPlayer(2)
 		addTicket(a, { [2] = {} })
+	end)
+
+	it("throws when a player on the ticket isn't on the server, whatever playerLeaveBehavior is", function()
+		for _, playerLeaveBehavior in { "RemoveTicket", "None" } do
+			local cloud = fakes.newCloud()
+			local a = fakes.newServer(cloud, "a")
+			a.register(never, { playerLeaveBehavior = playerLeaveBehavior })
+			a.removePlayer(2)
+
+			local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [1] = {}, [2] = {} }, {})
+			fakes.advance(1)
+
+			expect(add.ok).toBe(false)
+			expect(add.value).toBe("player 2 is not on this server")
+			expect(a.matchmaker.lobby:hasTickets()).toBe(false)
+		end
 	end)
 
 	it("only fails the add that the leaving player is on", function()

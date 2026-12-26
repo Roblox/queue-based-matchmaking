@@ -53,6 +53,11 @@ local function newLobby(cloud, warnings)
 		"b",
 		HttpService,
 		EncodingService,
+		{
+			GetPlayerByUserId = function(_, userId: number)
+				return { UserId = userId }
+			end,
+		},
 		fakes.DateTime,
 		logger
 	)

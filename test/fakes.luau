@@ -346,6 +346,8 @@ function fakes.newServer(cloud, jobId: string)
 		closeCallbacks = {} :: { () -> () },
 		restartScheduledCallbacks = {} :: { (...any) -> () },
 		playerRemovingCallbacks = {} :: { (...any) -> () },
+		-- Every player is on the server until removePlayer removes them.
+		leftUserIds = {} :: { [number]: boolean },
 		matchmaker = nil :: any,
 		-- The table passed to register, which a test can assign to like a game changing options live.
 		options = nil :: any,
@@ -367,6 +369,9 @@ function fakes.newServer(cloud, jobId: string)
 		Players = {
 			GetPlayers = function()
 				return server.players
+			end,
+			GetPlayerByUserId = function(_, userId: number)
+				return if server.leftUserIds[userId] then nil else { UserId = userId }
 			end,
 			PlayerRemoving = {
 				Connect = function(_, callback: (...any) -> ())
@@ -437,11 +442,16 @@ function fakes.newServer(cloud, jobId: string)
 		end
 	end
 
-	-- Fires PlayerRemoving for a player with this user id.
+	-- Fires PlayerRemoving for a player with this user id, who is then off the server until addPlayer.
 	function server.removePlayer(userId: number)
+		server.leftUserIds[userId] = true
 		for _, callback in table.clone(server.playerRemovingCallbacks) do
 			callback({ UserId = userId })
 		end
+	end
+
+	function server.addPlayer(userId: number)
+		server.leftUserIds[userId] = nil
 	end
 
 	function server.shutdown()

@@ -65,13 +65,13 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 > Creates a [`Ticket`](#ticket) in the pool with `playerData` and `ticketData` and returns it.
 >
-> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `UserId`, if the ticket exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
+> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `UserId`, if a player in `playerData` is not on this server, if the ticket exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
-> | `playerData` | `{ [UserId]: { [string]: any } }` | A JSON-serializable table for each player on the ticket, keyed by [`UserId`](#userid). Can be empty. |
+> | `playerData` | `{ [UserId]: { [string]: any } }` | A JSON-serializable table for each player on the ticket, keyed by [`UserId`](#userid). Every player must be on this server. Can be empty. |
 > | `ticketData` | `{ [string]: any }` | JSON-serializable table for the ticket as a whole. |
 
 **Returns**
