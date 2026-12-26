@@ -56,7 +56,7 @@ end
 ```
 
 > [!NOTE]
-> During a rollout, each server applies option updates as it refreshes its config. One server runs `matchFunction` and `tickIntervalSeconds` for the pool, while each ticket's owning server applies `ticketDurationSeconds`, `onMatchFound`, and `onTicketFailed`. See [Architecture](architecture.md) for details.
+> During a rollout, each server applies option updates as it refreshes its config. One server runs `matchFunction` and `tickIntervalSeconds` for the pool, while each ticket's owning server applies `ticketDurationSeconds`, `playerLeaveBehavior`, `onMatchFound`, and `onTicketFailed`. See [Architecture](architecture.md) for details.
 
 ## Metrics and observability
 
@@ -68,13 +68,40 @@ Pool [`Stats`](api.md#stats) refresh about every 10 seconds. Use them in these w
 
 ## Player disconnects and teleports
 
-QueueBasedMatchmaking tracks tickets, not the players or parties stored inside them. The module does not detect disconnects, party changes, teleport failures, or server shutdowns. Track player state yourself on the server that called `addToPoolAsync`.
+QueueBasedMatchmaking tracks tickets, not the players or parties stored inside them. The [`playerLeaveBehavior`](api.md#playerleavebehavior) option controls whether the module removes a ticket when one of its players leaves the server. The module does not detect party changes or teleport failures. Track player state yourself on the server that called `addToPoolAsync`.
 
 You can respond to queue and party events with the methods in the [API reference](api.md). Below are some common ways to do so:
 
 - **Player cancels or server shuts down.** Call `removeFromPoolAsync` when a player leaves the queue or when the server shuts down in `game:BindToClose`. Wrap the call in `pcall`, because it throws if the ticket is no longer waiting.
-- **Player disconnects.** In `Players.PlayerRemoving`, call `removeFromPoolAsync` for a solo ticket. For a party ticket, leave the ticket in the pool if the remaining players can still match, cancel it with `removeFromPoolAsync` and requeue the remaining players, or cancel it without requeuing.
+- **Player disconnects.** Choose what happens with [`playerLeaveBehavior`](api.md#playerleavebehavior):
+  - `"RemoveTicket"` (default): the module removes the player's ticket and runs `onTicketFailed` with `"PlayerLeft"`. For a party ticket, requeue the remaining players there if they can still match, as in the example below.
+  - `"None"`: the ticket stays in the pool. Handle `Players.PlayerRemoving` yourself, for example to keep a party ticket waiting or to call `removeFromPoolAsync`.
 - **Teleport fails.** If `TeleportService:TeleportAsync` fails or `TeleportInitFailed` fires, retry the teleport, requeue the affected players, or let the match continue without them.
+
+With `"RemoveTicket"`, this example requeues the rest of a party after one of its players disconnects. `onTicketFailed` receives the whole ticket, and a player who left is no longer on the server:
+
+```lua
+local Players = game:GetService("Players")
+
+local options = {
+	matchFunction = matchFunction,
+	onTicketFailed = function(ticket, reason)
+		if reason ~= "PlayerLeft" then
+			return
+		end
+		local remaining = {}
+		for userId in ticket.playerData do
+			local player = Players:GetPlayerByUserId(userId)
+			if player then
+				table.insert(remaining, player)
+			end
+		end
+		if #remaining > 0 then
+			queuePlayers(remaining)
+		end
+	end,
+}
+```
 
 ## Backwards compatibility
 

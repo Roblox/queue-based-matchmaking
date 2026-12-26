@@ -37,7 +37,7 @@ MatchHistory.__index = MatchHistory
 
 -- Stored in MemoryStore, so keys are one letter.
 type HistoryEntry = {
-	t: { string }, -- closedTicketIds: matched or cancelled
+	t: { string }, -- closedTicketIds: matched or removed
 	c: { Types.ShardCursor }?, -- cursors
 	i: number?, -- ingestShardCount
 	u: number, -- untilMs: when the last of the closed tickets expires

@@ -26,6 +26,7 @@ local Services = require(script.Services)
 local Types = require(script.Types)
 export type FailureReason = Types.FailureReason
 export type LogLevel = Types.LogLevel
+export type PlayerLeaveBehavior = Types.PlayerLeaveBehavior
 export type Match = Types.Match
 export type Matchmaker = Types.Matchmaker
 export type MatchmakerOptions = Types.MatchmakerOptions

@@ -51,6 +51,7 @@ describe("watched options", function()
 		expect(options.tickIntervalSeconds).toBe(2)
 		expect(options.ticketDurationSeconds).toBe(300)
 		expect(options.logLevel).toBe("Warn")
+		expect(options.playerLeaveBehavior).toBe("RemoveTicket")
 	end)
 
 	it("throws on a bad assignment and keeps the old value", function()
@@ -62,6 +63,9 @@ describe("watched options", function()
 		expect(function()
 			options.logLevel = "Debug"
 		end).toThrow("logLevel")
+		expect(function()
+			options.playerLeaveBehavior = "Remove"
+		end).toThrow("playerLeaveBehavior")
 		expect(function()
 			options.matchFunction = nil
 		end).toThrow("matchFunction is required")

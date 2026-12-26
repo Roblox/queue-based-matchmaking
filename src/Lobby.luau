@@ -30,6 +30,8 @@ local Utils = require(script.Parent.Utils)
 
 local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
 local MAX_TICKET_BYTES = 31 * 1024
+local CLOSE_REMOVAL_ATTEMPTS = 3
+local CLOSE_REMOVAL_RETRY_DELAY_SECONDS = 0.5
 local TICKET_ID_BYTES = 8
 
 local Lobby = {}
@@ -46,8 +48,8 @@ export type Lobby = typeof(setmetatable(
 		lookup: MatchLookup.MatchLookup,
 		callbacks: Callbacks,
 		ticketById: { [string]: Types.Ticket },
-		-- Asked of the leader and not yet answered.
-		pendingCancellationTicketIds: { [string]: boolean },
+		-- Asked of the leader and not yet answered, with the reason sent with each request.
+		pendingRemovalReasonByTicketId: { [string]: Types.FailureReason },
 		-- Tickets added before the first era. The requeue sends them, so removing one sends nothing.
 		unsentTicketIds: { [string]: boolean },
 		currentEra: number?,
@@ -58,6 +60,7 @@ export type Lobby = typeof(setmetatable(
 		jobId: string,
 		httpService: HttpService,
 		encodingService: any,
+		players: any,
 		dateTime: typeof(DateTime),
 		logger: Services.Logger,
 	},
@@ -72,6 +75,7 @@ function Lobby.new(
 	jobId: string,
 	httpService: HttpService,
 	encodingService: any,
+	players: any,
 	dateTime: typeof(DateTime),
 	logger: Services.Logger
 ): Lobby
@@ -81,7 +85,7 @@ function Lobby.new(
 		lookup = lookup,
 		callbacks = callbacks,
 		ticketById = {},
-		pendingCancellationTicketIds = {},
+		pendingRemovalReasonByTicketId = {},
 		unsentTicketIds = {},
 		currentEra = nil,
 		ingestShardCount = nil,
@@ -91,6 +95,7 @@ function Lobby.new(
 		jobId = jobId,
 		httpService = httpService,
 		encodingService = encodingService,
+		players = players,
 		dateTime = dateTime,
 		logger = logger,
 	}, Lobby)
@@ -110,6 +115,9 @@ end
 
 -- Runs the callback in its own thread, so an error or yield in developer code can't break the lobby.
 local function spawnUserCallback(self: Lobby, name: string, callback: (...any) -> (), ...: any)
+	if self.isClosed then
+		return
+	end
 	task.spawn(xpcall, callback, function(err)
 		self.logger:Warn(`{name} errored: {debug.traceback(tostring(err))}`)
 	end, ...)
@@ -122,29 +130,35 @@ local function newRemoval(self: Lobby, ticket: Types.Ticket, shouldBroadcast: bo
 		e = ticket.createdAtMs + ticket.durationSeconds * 1000,
 		o = self.jobId,
 		b = shouldBroadcast,
+		f = if shouldBroadcast then self.pendingRemovalReasonByTicketId[ticket.id] else nil,
 	}
 end
 
 -- Only a ticket that was sent is removed, and sending needs an era. Resends while the era changes, since the new
--- era's requeue may have carried the ticket over. A cancellation is resent by the requeue instead.
-local function sendRemovalAsync(self: Lobby, ticket: Types.Ticket, shouldBroadcast: boolean): (boolean, any)
-	local removal = newRemoval(self, ticket, shouldBroadcast)
-	local secondsUntilExpiration = getSecondsUntilExpiration(self, removal.e)
+-- era's requeue may have carried the ticket over. A removal that asks for an answer is resent by the requeue instead.
+local function sendRemovalEventAsync(self: Lobby, event: Types.TicketRemoval | Types.TicketRemovalBatch)
+	local secondsUntilExpiration = getSecondsUntilExpiration(self, event.e)
 	if secondsUntilExpiration == nil then
-		return true
+		return
 	end
 	repeat
 		local era = self.currentEra :: number
-		local ok, err = pcall(function()
-			self.ingest:addAsync(era, removal, secondsUntilExpiration, self.ingestShardCount)
-		end)
-		if not ok then
-			self.logger:Warn(`failed to send removal for ticket {ticket.id}: {err}`)
-			return false, err
-		end
-		self.logger:Info(`sent removal for ticket {ticket.id} in era {era}`)
-	until shouldBroadcast or self.currentEra == era
-	return true
+		self.ingest:addAsync(era, event, secondsUntilExpiration, self.ingestShardCount)
+	until event.b or self.currentEra == era
+end
+
+local function sendRemovalAsync(self: Lobby, ticket: Types.Ticket, shouldBroadcast: boolean): (boolean, any)
+	local removal = newRemoval(self, ticket, shouldBroadcast)
+	local ok, err = pcall(function(): any
+		sendRemovalEventAsync(self, removal)
+		return nil
+	end)
+	if ok then
+		self.logger:Info(`sent removal for ticket {ticket.id}`)
+	else
+		self.logger:Warn(`failed to send removal for ticket {ticket.id}: {err}`)
+	end
+	return ok, err
 end
 
 local function notifyTicketsUpdated(self: Lobby, added: { Types.Ticket }, removed: { Types.Ticket })
@@ -157,7 +171,7 @@ end
 
 local function forget(self: Lobby, ticket: Types.Ticket)
 	self.ticketById[ticket.id] = nil
-	self.pendingCancellationTicketIds[ticket.id] = nil
+	self.pendingRemovalReasonByTicketId[ticket.id] = nil
 	self.unsentTicketIds[ticket.id] = nil
 end
 
@@ -209,7 +223,7 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 	-- Starts full, so the first ticket opens a batch.
 	local bytes = math.huge
 	for _, ticket in self.ticketById do
-		if self.pendingCancellationTicketIds[ticket.id] then
+		if self.pendingRemovalReasonByTicketId[ticket.id] then
 			continue
 		end
 		local jsonEncodableTicket = Utils.toJsonEncodableTicket(ticket)
@@ -225,23 +239,30 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 	return batches
 end
 
-local function buildRequeueRemovalBatches(self: Lobby): { Types.TicketRemovalBatch }
+-- Packs the tickets' removals into as few events as fit. A broadcast removal goes in the list for its reason.
+local function buildRemovalBatches(
+	self: Lobby,
+	tickets: { Types.Ticket },
+	shouldBroadcast: boolean
+): { Types.TicketRemovalBatch }
 	local latestExpiresAtMs = 0
-	for ticketId in self.pendingCancellationTicketIds do
-		local ticket = self.ticketById[ticketId]
+	for _, ticket in tickets do
 		latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
 	end
 	local batches: { Types.TicketRemovalBatch } = {}
+	-- Starts full, so the first ticket opens a batch.
 	local bytes = math.huge
-	for ticketId in self.pendingCancellationTicketIds do
-		local ticketIdBytes = Utils.getJsonBytes(ticketId, self.httpService) + 1
+	for _, ticket in tickets do
+		local ticketIdBytes = Utils.getJsonBytes(ticket.id, self.httpService) + 1
 		if bytes + ticketIdBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			local batch: Types.TicketRemovalBatch =
-				{ t = "TicketRemovalBatch", r = {}, e = latestExpiresAtMs, o = self.jobId }
+				{ t = "TicketRemovalBatch", r = {}, p = {}, e = latestExpiresAtMs, o = self.jobId, b = shouldBroadcast }
 			table.insert(batches, batch)
 			bytes = Utils.getJsonBytes(batch, self.httpService)
 		end
-		table.insert(batches[#batches].r, ticketId)
+		local batch = batches[#batches]
+		local hasPlayerLeft = shouldBroadcast and self.pendingRemovalReasonByTicketId[ticket.id] == "PlayerLeft"
+		table.insert(if hasPlayerLeft then batch.p else batch.r, ticket.id)
 		bytes += ticketIdBytes
 	end
 	return batches
@@ -261,7 +282,11 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 			end
 		end)
 	end
-	for _, batch in buildRequeueRemovalBatches(self) do
+	local pendingRemovalTickets = {}
+	for ticketId in self.pendingRemovalReasonByTicketId do
+		table.insert(pendingRemovalTickets, self.ticketById[ticketId])
+	end
+	for _, batch in buildRemovalBatches(self, pendingRemovalTickets, true) do
 		table.insert(tasks, function()
 			local secondsUntilExpiration = getSecondsUntilExpiration(self, batch.e)
 			if secondsUntilExpiration then
@@ -353,30 +378,63 @@ local function addTicketAsync(self: Lobby, ticket: Types.Ticket): Types.Ticket
 			notifyTicketsUpdated(self, {}, {})
 			error(err, 0)
 		end
+		-- closeAsync removed the ticket while it was being sent.
+		if self.isClosed and self.ticketById[ticket.id] ~= ticket then
+			error("the pool was unregistered while the ticket was being added", 0)
+		end
 	end
 	notifyTicketsUpdated(self, { ticket }, {})
 	self.logger:Info(`added ticket {ticket.id} in era {era or "unknown"}`)
 	return ticket
 end
 
--- The ticket stays held until the leader answers with a cancellation or a match.
-function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string)
+-- The ticket stays held until the leader answers with the removal or a match.
+local function removeAsync(self: Lobby, ticketId: string, reason: Types.FailureReason)
 	local ticket = self.ticketById[ticketId]
 	if ticket == nil then
 		error(`ticket {ticketId} isn't waiting on this server`, 0)
 	elseif self.unsentTicketIds[ticketId] then
-		forgetAndNotifyFailed(self, ticket, "Removed")
+		forgetAndNotifyFailed(self, ticket, reason)
 		return
 	end
-	-- Set before sending, so a requeue that starts meanwhile carries the cancellation.
-	local wasPending = self.pendingCancellationTicketIds[ticketId]
-	self.pendingCancellationTicketIds[ticketId] = true
+	-- Set before sending, so a requeue that starts meanwhile carries the removal. The first reason is kept.
+	local wasPending = self.pendingRemovalReasonByTicketId[ticketId] ~= nil
+	if not wasPending then
+		self.pendingRemovalReasonByTicketId[ticketId] = reason
+	end
 	local ok, err = sendRemovalAsync(self, ticket, true)
 	if not ok then
 		if self.ticketById[ticketId] == ticket and not wasPending then
-			self.pendingCancellationTicketIds[ticketId] = nil
+			self.pendingRemovalReasonByTicketId[ticketId] = nil
 		end
 		error(err, 0)
+	end
+end
+
+function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string)
+	removeAsync(self, ticketId, "Cancelled")
+end
+
+--[[
+	Asks the leader to remove every ticket this server holds that includes the player, unless playerLeaveBehavior is
+	"None". A ticket with several players is removed as a whole. A removal that fails to send is logged by
+	sendRemovalAsync, and the ticket waits until it matches or expires. A ticket with a removal already pending is
+	asked for again, in case that removal fails.
+--]]
+function Lobby.handlePlayerRemoving(self: Lobby, userId: Types.UserId)
+	if self.options.playerLeaveBehavior ~= "RemoveTicket" then
+		return
+	end
+	local ticketIds = {}
+	for ticketId, ticket in self.ticketById do
+		if ticket.playerData[userId] then
+			table.insert(ticketIds, ticketId)
+		end
+	end
+	for _, ticketId in ticketIds do
+		-- Wait a frame so the player is gone from Players before onTicketFailed can run. During PlayerRemoving
+		-- they are still there, and a developer requeueing the ticket's other players would requeue them too.
+		task.delay(0, pcall, removeAsync, self, ticketId, "PlayerLeft" :: Types.FailureReason)
 	end
 end
 
@@ -384,7 +442,11 @@ function Lobby.hasTickets(self: Lobby): boolean
 	return next(self.ticketById) ~= nil
 end
 
-local function validateTicketData(ticketData: { [string]: any }, playerData: { [Types.UserId]: { [string]: any } })
+local function validateTicketData(
+	self: Lobby,
+	ticketData: { [string]: any },
+	playerData: { [Types.UserId]: { [string]: any } }
+)
 	if type(ticketData) ~= "table" then
 		error("ticketData must be a table", 0)
 	end
@@ -396,6 +458,12 @@ local function validateTicketData(ticketData: { [string]: any }, playerData: { [
 			error("playerData must be a table of tables keyed by UserId", 0)
 		end
 	end
+	-- The module can only track players who are on this server.
+	for userId in playerData do
+		if self.players:GetPlayerByUserId(userId) == nil then
+			error(`player {userId} is not on this server`, 0)
+		end
+	end
 end
 
 function Lobby.addToPoolAsync(
@@ -403,7 +471,7 @@ function Lobby.addToPoolAsync(
 	playerData: { [Types.UserId]: { [string]: any } },
 	ticketData: { [string]: any }
 ): Types.Ticket
-	validateTicketData(ticketData, playerData)
+	validateTicketData(self, ticketData, playerData)
 	local jsonEncodableTicket = Utils.toJsonEncodableTicket({
 		id = generateId(self, TICKET_ID_BYTES),
 		createdAtMs = nowMs(self),
@@ -449,10 +517,10 @@ function Lobby.applyMatch(self: Lobby, match: Types.Match)
 	end)
 end
 
-function Lobby.applyCancellation(self: Lobby, ticketId: string)
+function Lobby.applyTicketFailed(self: Lobby, ticketId: string, reason: Types.FailureReason)
 	local ticket = self.ticketById[ticketId]
 	if ticket then
-		forgetAndNotifyFailed(self, ticket, "Removed")
+		forgetAndNotifyFailed(self, ticket, reason)
 	end
 end
 
@@ -460,10 +528,48 @@ function Lobby.start(self: Lobby)
 	task.spawn(runExpirationLoopAsync, self)
 end
 
--- Leaves tickets in the pool, so the game decides what to remove. The tickets stay held so removeFromPoolAsync still
--- removes them during shutdown.
-function Lobby.close(self: Lobby)
+--[[
+	Treats every player as having left: unless playerLeaveBehavior is "None", removes each ticket with players. This
+	server stops listening once it closes, so the removals ask for no answer and onTicketFailed doesn't run. Tickets
+	without players stay in the pool and stay held, so removeFromPoolAsync still removes them.
+--]]
+function Lobby.closeAsync(self: Lobby)
 	self.isClosed = true
+	if self.options.playerLeaveBehavior ~= "RemoveTicket" then
+		return
+	end
+	local removed = {}
+	for _, ticket in self.ticketById do
+		if next(ticket.playerData) ~= nil then
+			table.insert(removed, ticket)
+		end
+	end
+	if #removed == 0 then
+		return
+	end
+	-- Only a ticket that was sent is removed.
+	local sent = {}
+	for _, ticket in removed do
+		if not self.unsentTicketIds[ticket.id] then
+			table.insert(sent, ticket)
+		end
+		forget(self, ticket)
+	end
+	notifyTicketsUpdated(self, {}, removed)
+	local tasks = {}
+	for _, batch in buildRemovalBatches(self, sent, false) do
+		table.insert(tasks, function()
+			-- The tickets are already forgotten, so nothing else would remove them.
+			Utils.retryWithBackoffAsync(function()
+				sendRemovalEventAsync(self, batch)
+			end, CLOSE_REMOVAL_ATTEMPTS, CLOSE_REMOVAL_RETRY_DELAY_SECONDS)
+		end)
+	end
+	for _, result in Utils.runAllAsync(tasks) do
+		if not result.ok then
+			self.logger:Warn(`failed to send removals while unregistering: {result.result}`)
+		end
+	end
 end
 
 return Lobby

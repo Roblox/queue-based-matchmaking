@@ -22,6 +22,7 @@
 local Types = require(script.Parent.Types)
 
 local LOG_LEVELS = { "Info", "Warn", "None" }
+local PLAYER_LEAVE_BEHAVIORS = { "RemoveTicket", "None" }
 local FUNCTION_OPTIONS = { matchFunction = true, onMatchFound = true, onTicketFailed = true }
 local MAX_BY_NUMBER_OPTION = {
 	tickIntervalSeconds = 60,
@@ -31,6 +32,7 @@ local DEFAULT_OPTIONS = {
 	tickIntervalSeconds = 2,
 	ticketDurationSeconds = 5 * 60,
 	logLevel = "Warn",
+	playerLeaveBehavior = "RemoveTicket",
 }
 
 local watchedOptions: { [any]: boolean } = setmetatable({}, { __mode = "k" }) :: any
@@ -47,6 +49,9 @@ local function getOptionProblem(name: any, value: any): string?
 	elseif name == "logLevel" then
 		local isValid = table.find(LOG_LEVELS, value) ~= nil
 		return if isValid then nil else `logLevel must be "Info", "Warn", or "None"`
+	elseif name == "playerLeaveBehavior" then
+		local isValid = table.find(PLAYER_LEAVE_BEHAVIORS, value) ~= nil
+		return if isValid then nil else `playerLeaveBehavior must be "RemoveTicket" or "None"`
 	end
 	return `{tostring(name)} is not an option`
 end

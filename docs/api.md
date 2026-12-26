@@ -65,13 +65,13 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 > Creates a [`Ticket`](#ticket) in the pool with `playerData` and `ticketData` and returns it.
 >
-> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `UserId`, if the ticket exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
+> Throws if `ticketData` or `playerData` is not a JSON-serializable table, if `playerData` is not keyed by `UserId`, if a player in `playerData` is not on this server, if the ticket exceeds 31 KB as JSON, if the pool is unregistered, or if an internal error occurs.
 
 **Parameters**
 
 > | Parameter | Type | Description |
 > | --- | --- | --- |
-> | `playerData` | `{ [UserId]: { [string]: any } }` | A JSON-serializable table for each player on the ticket. Can be empty. |
+> | `playerData` | `{ [UserId]: { [string]: any } }` | A JSON-serializable table for each player on the ticket, keyed by [`UserId`](#userid). Every player must be on this server. Can be empty. |
 > | `ticketData` | `{ [string]: any }` | JSON-serializable table for the ticket as a whole. |
 
 **Returns**
@@ -86,7 +86,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
  <summary><code><b>matchmaker:removeFromPoolAsync</b>(ticketId: string): ()</code></summary>
  <br>
 
-> Requests to cancel a waiting ticket that this server added. Once the ticket is cancelled, this server runs `onTicketFailed` with `"Removed"`. If the ticket has already matched, this server runs `onMatchFound` instead.
+> Requests to cancel a waiting ticket that this server added. Once the ticket is cancelled, this server runs `onTicketFailed` with `"Cancelled"`. If the ticket has already matched, this server runs `onMatchFound` instead.
 >
 > Throws if this server has no waiting ticket with `ticketId`, or if sending the removal fails.
 
@@ -118,12 +118,13 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
  <summary><code><b>matchmaker:unregisterAsync</b>(): ()</code></summary>
  <br>
 
-> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again. Matchmakers close automatically when the server shuts down.
+> Closes the matchmaker and yields until cleanup finishes. After `unregisterAsync` returns, you can register the same `poolName` again.
 >
 > After you call `unregisterAsync`:
 >
-> - This server's tickets stay in the pool, and this server stops running `onMatchFound` and `"Expired"` `onTicketFailed` callbacks.
-> - `addToPoolAsync` throws. `removeFromPoolAsync` still cancels waiting tickets that this server added, but doesn't run `onTicketFailed`.
+> - This server's tickets with players are removed as if the players left. See [`PlayerLeaveBehavior`](#playerleavebehavior). Its other tickets stay in the pool.
+> - This server stops running `onMatchFound` and `onTicketFailed`.
+> - `addToPoolAsync` throws. `removeFromPoolAsync` still cancels this server's tickets that stayed in the pool, but doesn't run `onTicketFailed`.
 
 </details>
 
@@ -147,6 +148,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > | `tickIntervalSeconds` | `number` | `2` | Seconds from the start of one tick to the start of the next. If a tick takes longer, the next one starts right away. Must be greater than 0 and at most 60. |
 > | `ticketDurationSeconds` | `number` | `300` | Seconds a ticket waits before it expires. Must be greater than 0 and at most 2147482. |
 > | `logLevel` | [`LogLevel`](#loglevel) | `"Warn"` | Minimum log severity to write. Must be `"Info"`, `"Warn"`, or `"None"`. |
+> | `playerLeaveBehavior` | [`PlayerLeaveBehavior`](#playerleavebehavior) | `"RemoveTicket"` | What happens to a ticket when one of its players leaves this server, including when the pool is unregistered. Must be `"RemoveTicket"` or `"None"`. |
 
 **`matchFunction`**
 
@@ -188,6 +190,20 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 </details>
 
+<a id="userid"></a>
+
+<details>
+ <summary><code><b>UserId</b></code> <code>number</code></summary>
+ <br>
+
+> ```luau
+> type UserId = number
+> ```
+>
+> A player's [`Player.UserId`](https://create.roblox.com/docs/reference/engine/classes/Player#UserId).
+
+</details>
+
 <a id="matchproposal"></a>
 
 <details>
@@ -224,11 +240,11 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 <a id="failurereason"></a>
 
 <details>
- <summary><code><b>FailureReason</b></code> <code>"Expired" | "Removed"</code></summary>
+ <summary><code><b>FailureReason</b></code> <code>"Expired" | "Cancelled" | "PlayerLeft"</code></summary>
  <br>
 
 > ```luau
-> type FailureReason = "Expired" | "Removed"
+> type FailureReason = "Expired" | "Cancelled" | "PlayerLeft"
 > ```
 
 **Values**
@@ -236,7 +252,40 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 > | Reason | Meaning |
 > | --- | --- |
 > | `"Expired"` | The ticket waited `ticketDurationSeconds` without a match. |
-> | `"Removed"` | This server removed the ticket with `removeFromPoolAsync`. |
+> | `"Cancelled"` | This server cancelled the ticket with `removeFromPoolAsync`. |
+> | `"PlayerLeft"` | A player on the ticket left this server. See [`PlayerLeaveBehavior`](#playerleavebehavior). |
+
+</details>
+
+<a id="playerleavebehavior"></a>
+
+<details>
+ <summary><code><b>PlayerLeaveBehavior</b></code> <code>"RemoveTicket" | "None"</code></summary>
+ <br>
+
+> ```luau
+> type PlayerLeaveBehavior = "RemoveTicket" | "None"
+> ```
+>
+> What happens to a ticket this server added when a player in its `playerData` leaves this server.
+
+**Values**
+
+> | Behavior | Meaning |
+> | --- | --- |
+> | `"RemoveTicket"` | The ticket is removed, and `onTicketFailed` runs with `"PlayerLeft"`. |
+> | `"None"` | The ticket stays in the pool. |
+
+**`"RemoveTicket"`**
+
+> - A ticket with several players is removed when any one of them leaves.
+> - The player who left is no longer in `Players` when `onTicketFailed` runs.
+> - `addToPoolAsync` throws if a player on the ticket leaves before the ticket is created.
+> - [`unregisterAsync`](#unregisterasync) removes every ticket with players, without running `onTicketFailed`.
+> - Players leave when the server shuts down. The module tries to remove their tickets then, but the server can close before the removals are sent.
+> - A teleport is a leave.
+> - A change to the option applies to players who leave afterward, not to players who already left.
+> - If the removal can't be sent, the ticket stays in the pool until it matches or expires.
 
 </details>
 

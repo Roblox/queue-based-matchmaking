@@ -34,8 +34,8 @@ local function never()
 	return {}
 end
 
-local function addTicket(server)
-	local call = fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, {}, {})
+local function addTicket(server, playerData: { [number]: { [string]: any } }?)
+	local call = fakes.spawn(server.matchmaker.addToPoolAsync, server.matchmaker, playerData or {}, {})
 	fakes.advance(1)
 	expect(call.isDone).toBe(true)
 	expect(call.value).toEqual(expect.anything())
@@ -178,6 +178,306 @@ describe("Matchmaker across servers", function()
 		expect(playerData).toEqual({ [123] = { skill = 5 } })
 	end)
 
+	it("removes the tickets a leaving player is on, and keeps the rest", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+		local party = addTicket(a, { [1] = {}, [2] = {} })
+		addTicket(a, { [3] = {} })
+		addTicket(a)
+		fakes.advance(10)
+
+		a.removePlayer(2)
+		expect(a.failed).toEqual({})
+		fakes.advance(5)
+
+		expect(#a.failed).toBe(1)
+		expect(a.failed[1].ticket.id).toBe(party.id)
+		expect(a.failed[1].reason).toBe("PlayerLeft")
+		expect(a.warnings).toEqual({})
+	end)
+
+	it("throws when a player on the ticket leaves while it is being added", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+
+		-- The add is still waiting to subscribe when the player leaves.
+		cloud.waitNext("SubscribeAsync", 0.5)
+		local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [1] = {}, [2] = {} }, {})
+		expect(add.isDone).toBe(false)
+		a.removePlayer(2)
+		fakes.advance(1)
+
+		expect(add.ok).toBe(false)
+		expect(add.value).toBe("a player on the ticket left while it was being added")
+		expect(a.matchmaker.lobby:hasTickets()).toBe(false)
+		a.addPlayer(2)
+		addTicket(a, { [2] = {} })
+	end)
+
+	it("throws when a player on the ticket isn't on the server, whatever playerLeaveBehavior is", function()
+		for _, playerLeaveBehavior in { "RemoveTicket", "None" } do
+			local cloud = fakes.newCloud()
+			local a = fakes.newServer(cloud, "a")
+			a.register(never, { playerLeaveBehavior = playerLeaveBehavior })
+			a.removePlayer(2)
+
+			local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [1] = {}, [2] = {} }, {})
+			fakes.advance(1)
+
+			expect(add.ok).toBe(false)
+			expect(add.value).toBe("player 2 is not on this server")
+			expect(a.matchmaker.lobby:hasTickets()).toBe(false)
+		end
+	end)
+
+	it("only fails the add that the leaving player is on", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+
+		cloud.waitNext("SubscribeAsync", 0.5)
+		local withLeaver = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [1] = {} }, {})
+		local withoutLeaver = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [2] = {} }, {})
+		a.removePlayer(1)
+		fakes.advance(1)
+
+		expect(withLeaver.ok).toBe(false)
+		expect(withoutLeaver.ok).toBe(true)
+	end)
+
+	it("ignores a player leaving while an add with invalid playerData is waiting", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+
+		cloud.waitNext("SubscribeAsync", 0.5)
+		local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, 5 :: any, {})
+		expect(add.isDone).toBe(false)
+		a.removePlayer(1)
+		fakes.advance(1)
+
+		expect(add.ok).toBe(false)
+		expect(add.value).toBe("playerData must be a table of tables keyed by UserId")
+	end)
+
+	it("fails a leaving player's ticket that was never sent, once the player is gone from the server", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		local sawTicket = false
+		local wasLeaverOnServer = nil
+		a.register(function(live)
+			sawTicket = sawTicket or #live > 0
+			return {}
+		end, {
+			onTicketFailed = function(ticket, reason)
+				wasLeaverOnServer = a.leftUserIds[1] ~= true
+				table.insert(a.failed, { ticket = ticket, reason = reason })
+			end,
+		})
+		-- No leader has been elected yet, so the ticket is still waiting to be sent.
+		local ticket = addTicket(a, { [1] = {} })
+
+		a.removePlayer(1)
+		fakes.advance(0.1)
+		expect(wasLeaverOnServer).toBe(false)
+		expect(#a.failed).toBe(1)
+		expect(a.failed[1].ticket.id).toBe(ticket.id)
+		expect(a.failed[1].reason).toBe("PlayerLeft")
+
+		fakes.advance(15)
+		expect(sawTicket).toBe(false)
+		expect(#a.failed).toBe(1)
+	end)
+
+	it("removes a leaving player's ticket that is still being sent", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+		addTicket(a)
+		fakes.advance(10)
+
+		-- The removal is sent while the add is slow, so it reaches the leader first.
+		cloud.waitNext("AddAsync", 3)
+		local add = fakes.spawn(a.matchmaker.addToPoolAsync, a.matchmaker, { [1] = {} }, {})
+		expect(add.isDone).toBe(false)
+		a.removePlayer(1)
+		fakes.advance(10)
+
+		expect(add.ok).toBe(true)
+		expect(#a.failed).toBe(1)
+		expect(a.failed[1].ticket.id).toBe(add.value.id)
+		expect(a.failed[1].reason).toBe("PlayerLeft")
+	end)
+
+	it("removes a leaving player's ticket when the cancellation that was pending fails", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+		local ticket = addTicket(a, { [1] = {} })
+		fakes.advance(10)
+
+		-- The cancellation is slow. The player leaves meanwhile, and then the cancellation fails.
+		cloud.waitNext("AddAsync", 1)
+		local remove = fakes.spawn(a.matchmaker.removeFromPoolAsync, a.matchmaker, ticket.id)
+		a.removePlayer(1)
+		fakes.advance(0.1)
+		cloud.failNext("AddAsync")
+		fakes.advance(10)
+
+		expect(remove.ok).toBe(false)
+		expect(#a.failed).toBe(1)
+		expect(a.failed[1].ticket.id).toBe(ticket.id)
+	end)
+
+	it("keeps a leaving player's ticket, and warns, when its removal can't be sent", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+		addTicket(a, { [1] = {} })
+		fakes.advance(10)
+
+		cloud.failNext("AddAsync")
+		a.removePlayer(1)
+		fakes.advance(5)
+
+		expect(a.failed).toEqual({})
+		expect(a.matchmaker.lobby:hasTickets()).toBe(true)
+		expect(table.concat(a.warnings, "\n")).toContain("failed to send removal")
+	end)
+
+	it('keeps a leaving player\'s ticket while playerLeaveBehavior is "None"', function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never, { playerLeaveBehavior = "None" })
+		local ticket = addTicket(a, { [1] = {} })
+		fakes.advance(10)
+
+		a.removePlayer(1)
+		fakes.advance(5)
+		expect(a.failed).toEqual({})
+
+		a.options.playerLeaveBehavior = "RemoveTicket"
+		a.removePlayer(1)
+		fakes.advance(5)
+		expect(#a.failed).toBe(1)
+		expect(a.failed[1].ticket.id).toBe(ticket.id)
+	end)
+
+	it("removes tickets with players when the pool is unregistered, and keeps the rest", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		local liveIds = {}
+		a.register(function(live)
+			liveIds = {}
+			for _, ticket in live do
+				liveIds[ticket.id] = true
+			end
+			return {}
+		end)
+		b.register(never)
+		local leaderTicket = addTicket(a)
+		fakes.advance(10)
+		local withPlayer, withoutPlayers = addTicket(b, { [1] = {} }), addTicket(b)
+		fakes.advance(5)
+		expect(liveIds[withPlayer.id]).toBe(true)
+
+		local unregister = fakes.spawn(b.matchmaker.unregisterAsync, b.matchmaker)
+		fakes.advance(5)
+
+		expect(unregister.isDone).toBe(true)
+		expect(liveIds).toEqual({ [leaderTicket.id] = true, [withoutPlayers.id] = true })
+		expect(b.failed).toEqual({})
+		expect(b.warnings).toEqual({})
+	end)
+
+	it('keeps tickets with players when the pool is unregistered while playerLeaveBehavior is "None"', function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		local liveIds = {}
+		a.register(function(live)
+			liveIds = {}
+			for _, ticket in live do
+				liveIds[ticket.id] = true
+			end
+			return {}
+		end)
+		b.register(never, { playerLeaveBehavior = "None" })
+		addTicket(a)
+		fakes.advance(10)
+		local withPlayer = addTicket(b, { [1] = {} })
+		fakes.advance(5)
+
+		fakes.spawn(b.matchmaker.unregisterAsync, b.matchmaker)
+		fakes.advance(5)
+
+		expect(liveIds[withPlayer.id]).toBe(true)
+	end)
+
+	it("retries sending its removals when the pool is unregistered", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		local liveIds = {}
+		a.register(function(live)
+			liveIds = {}
+			for _, ticket in live do
+				liveIds[ticket.id] = true
+			end
+			return {}
+		end)
+		b.register(never)
+		addTicket(a)
+		fakes.advance(10)
+		local withPlayer = addTicket(b, { [1] = {} })
+		fakes.advance(5)
+		expect(liveIds[withPlayer.id]).toBe(true)
+
+		cloud.failNext("AddAsync")
+		local unregister = fakes.spawn(b.matchmaker.unregisterAsync, b.matchmaker)
+		fakes.advance(5)
+
+		expect(unregister.isDone).toBe(true)
+		expect(liveIds[withPlayer.id]).toBeNil()
+		expect(b.warnings).toEqual({})
+	end)
+
+	it("doesn't run onTicketFailed for a ticket removed after the pool is unregistered", function()
+		local cloud = fakes.newCloud()
+		local a = fakes.newServer(cloud, "a")
+		a.register(never)
+		-- No leader has been elected yet, so removing the ticket fails it right away.
+		local ticket = addTicket(a)
+
+		local unregister = fakes.spawn(a.matchmaker.unregisterAsync, a.matchmaker)
+		fakes.advance(5)
+		expect(unregister.isDone).toBe(true)
+		a.matchmaker:removeFromPoolAsync(ticket.id)
+
+		expect(a.failed).toEqual({})
+		expect(a.matchmaker.lobby:hasTickets()).toBe(false)
+	end)
+
+	it("throws from an add whose ticket the pool removed by unregistering", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		a.register(never)
+		b.register(never)
+		addTicket(a)
+		fakes.advance(10)
+		addTicket(b)
+		fakes.advance(5)
+
+		cloud.waitNext("AddAsync", 3)
+		local add = fakes.spawn(b.matchmaker.addToPoolAsync, b.matchmaker, { [1] = {} }, {})
+		expect(add.isDone).toBe(false)
+		fakes.spawn(b.matchmaker.unregisterAsync, b.matchmaker)
+		fakes.advance(10)
+
+		expect(add.ok).toBe(false)
+		expect(add.value).toBe("the pool was unregistered while the ticket was being added")
+	end)
+
 	it("fails a removed ticket only once the leader confirms the removal", function()
 		local cloud = fakes.newCloud()
 		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
@@ -195,7 +495,7 @@ describe("Matchmaker across servers", function()
 
 		expect(#b.failed).toBe(1)
 		expect(b.failed[1].ticket.id).toBe(ticket.id)
-		expect(b.failed[1].reason).toBe("Removed")
+		expect(b.failed[1].reason).toBe("Cancelled")
 		expect(a.failed).toEqual({})
 		expect(a.warnings).toEqual({})
 		expect(b.warnings).toEqual({})
@@ -218,7 +518,7 @@ describe("Matchmaker across servers", function()
 		expect((string.find(a.warnings[1], "failed to write partition", 1, true))).never.toBeNil()
 		expect(#a.failed).toBe(1)
 		expect(a.failed[1].ticket.id).toBe(ticket.id)
-		expect(a.failed[1].reason).toBe("Removed")
+		expect(a.failed[1].reason).toBe("Cancelled")
 	end)
 
 	it("asks a new leader to cancel a ticket the previous leader never cancelled", function()
@@ -241,7 +541,29 @@ describe("Matchmaker across servers", function()
 		expect(b.matchmaker.leader.isLeader).toBe(true)
 		expect(#b.failed).toBe(1)
 		expect(b.failed[1].ticket.id).toBe(ticket.id)
-		expect(b.failed[1].reason).toBe("Removed")
+		expect(b.failed[1].reason).toBe("Cancelled")
+	end)
+
+	it("asks a new leader to remove a leaving player's ticket the previous leader never removed", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		a.register(never)
+		b.register(never)
+		addTicket(a)
+		fakes.advance(10)
+		local ticket = addTicket(b, { [1] = {} })
+		fakes.advance(5)
+
+		-- The leader stops ticking before it reads the removal.
+		a.shutdown()
+		b.removePlayer(1)
+		expect(b.failed).toEqual({})
+		fakes.advance(30)
+
+		expect(b.matchmaker.leader.isLeader).toBe(true)
+		expect(#b.failed).toBe(1)
+		expect(b.failed[1].ticket.id).toBe(ticket.id)
+		expect(b.failed[1].reason).toBe("PlayerLeft")
 	end)
 
 	it("fails a ticket once when it is removed twice", function()
@@ -261,7 +583,7 @@ describe("Matchmaker across servers", function()
 		expect(first.isDone).toBe(true)
 		expect(first.ok).toBe(true)
 		expect(#a.failed).toBe(1)
-		expect(a.failed[1].reason).toBe("Removed")
+		expect(a.failed[1].reason).toBe("Cancelled")
 	end)
 
 	it("runs onMatchFound when the ticket matches while its removal is being sent", function()

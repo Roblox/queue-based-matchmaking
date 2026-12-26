@@ -345,6 +345,9 @@ function fakes.newServer(cloud, jobId: string)
 		analyticsEvents = {} :: { any },
 		closeCallbacks = {} :: { () -> () },
 		restartScheduledCallbacks = {} :: { (...any) -> () },
+		playerRemovingCallbacks = {} :: { (...any) -> () },
+		-- Every player is on the server until removePlayer removes them.
+		leftUserIds = {} :: { [number]: boolean },
 		matchmaker = nil :: any,
 		-- The table passed to register, which a test can assign to like a game changing options live.
 		options = nil :: any,
@@ -367,6 +370,22 @@ function fakes.newServer(cloud, jobId: string)
 			GetPlayers = function()
 				return server.players
 			end,
+			GetPlayerByUserId = function(_, userId: number)
+				return if server.leftUserIds[userId] then nil else { UserId = userId }
+			end,
+			PlayerRemoving = {
+				Connect = function(_, callback: (...any) -> ())
+					table.insert(server.playerRemovingCallbacks, callback)
+					return {
+						Disconnect = function()
+							local index = table.find(server.playerRemovingCallbacks, callback)
+							if index then
+								table.remove(server.playerRemovingCallbacks, index)
+							end
+						end,
+					}
+				end,
+			},
 		},
 		DateTime = fakes.DateTime,
 		game = {
@@ -421,6 +440,19 @@ function fakes.newServer(cloud, jobId: string)
 		for _, callback in table.clone(server.restartScheduledCallbacks) do
 			task.spawn(callback, restartAt, Enum.CloseReason.DeveloperUpdate, {})
 		end
+	end
+
+	-- Fires PlayerRemoving for a player with this user id, who is then off the server until addPlayer.
+	-- Like Roblox, the player is still in Players while PlayerRemoving runs.
+	function server.removePlayer(userId: number)
+		for _, callback in table.clone(server.playerRemovingCallbacks) do
+			callback({ UserId = userId })
+		end
+		server.leftUserIds[userId] = true
+	end
+
+	function server.addPlayer(userId: number)
+		server.leftUserIds[userId] = nil
 	end
 
 	function server.shutdown()
