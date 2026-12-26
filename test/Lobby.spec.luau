@@ -254,6 +254,8 @@ describe("Lobby", function()
 		local cancelled, left = lobby:addToPoolAsync({}, {}), lobby:addToPoolAsync({ [1] = {} }, {})
 		lobby:removeFromPoolAsync(cancelled.id)
 		lobby:handlePlayerRemoving(1)
+		-- The removal is asked for a frame after the player leaves.
+		task.wait()
 
 		lobby:observeEra(2)
 

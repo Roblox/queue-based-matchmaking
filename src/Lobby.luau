@@ -432,7 +432,9 @@ function Lobby.handlePlayerRemoving(self: Lobby, userId: Types.UserId)
 		end
 	end
 	for _, ticketId in ticketIds do
-		task.spawn(pcall, removeAsync, self, ticketId, "PlayerLeft" :: Types.FailureReason)
+		-- Wait a frame so the player is gone from Players before onTicketFailed can run. During PlayerRemoving
+		-- they are still there, and a developer requeueing the ticket's other players would requeue them too.
+		task.delay(0, pcall, removeAsync, self, ticketId, "PlayerLeft" :: Types.FailureReason)
 	end
 end
 

@@ -262,18 +262,26 @@ describe("Matchmaker across servers", function()
 		expect(add.value).toBe("playerData must be a table of tables keyed by UserId")
 	end)
 
-	it("fails a leaving player's ticket right away when it was never sent", function()
+	it("fails a leaving player's ticket that was never sent, once the player is gone from the server", function()
 		local cloud = fakes.newCloud()
 		local a = fakes.newServer(cloud, "a")
 		local sawTicket = false
+		local wasLeaverOnServer = nil
 		a.register(function(live)
 			sawTicket = sawTicket or #live > 0
 			return {}
-		end)
+		end, {
+			onTicketFailed = function(ticket, reason)
+				wasLeaverOnServer = a.leftUserIds[1] ~= true
+				table.insert(a.failed, { ticket = ticket, reason = reason })
+			end,
+		})
 		-- No leader has been elected yet, so the ticket is still waiting to be sent.
 		local ticket = addTicket(a, { [1] = {} })
 
 		a.removePlayer(1)
+		fakes.advance(0.1)
+		expect(wasLeaverOnServer).toBe(false)
 		expect(#a.failed).toBe(1)
 		expect(a.failed[1].ticket.id).toBe(ticket.id)
 		expect(a.failed[1].reason).toBe("PlayerLeft")
@@ -314,6 +322,7 @@ describe("Matchmaker across servers", function()
 		cloud.waitNext("AddAsync", 1)
 		local remove = fakes.spawn(a.matchmaker.removeFromPoolAsync, a.matchmaker, ticket.id)
 		a.removePlayer(1)
+		fakes.advance(0.1)
 		cloud.failNext("AddAsync")
 		fakes.advance(10)
 

@@ -279,6 +279,7 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 **`"RemoveTicket"`**
 
 > - A ticket with several players is removed when any one of them leaves.
+> - The player who left is no longer in `Players` when `onTicketFailed` runs.
 > - `addToPoolAsync` throws if a player on the ticket leaves before the ticket is created.
 > - [`unregisterAsync`](#unregisterasync) removes every ticket with players, without running `onTicketFailed`.
 > - Players leave when the server shuts down. The module tries to remove their tickets then, but the server can close before the removals are sent.

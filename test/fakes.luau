@@ -443,11 +443,12 @@ function fakes.newServer(cloud, jobId: string)
 	end
 
 	-- Fires PlayerRemoving for a player with this user id, who is then off the server until addPlayer.
+	-- Like Roblox, the player is still in Players while PlayerRemoving runs.
 	function server.removePlayer(userId: number)
-		server.leftUserIds[userId] = true
 		for _, callback in table.clone(server.playerRemovingCallbacks) do
 			callback({ UserId = userId })
 		end
+		server.leftUserIds[userId] = true
 	end
 
 	function server.addPlayer(userId: number)
