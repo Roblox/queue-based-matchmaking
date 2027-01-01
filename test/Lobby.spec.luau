@@ -89,6 +89,31 @@ local function removalsInEra(cloud, era: number): { string }
 end
 
 describe("Lobby", function()
+	it("sends tickets held before the first era as TicketAdd", function()
+		local cloud, warnings = fakes.newCloud(), {}
+		local lobby = newLobby(cloud, warnings)
+		local first, second = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
+
+		lobby:observeIngestShardCount(1)
+		lobby:observeEra(1)
+
+		local addedIds, batchCount = {}, 0
+		local ingest = Ingest.new("pool", cloud.MemoryStoreService, fakes.DateTime, newLogger({}))
+		for _, event in ingest:drainAsync(1, fakes.DateTime.now().UnixTimestampMillis) do
+			if event.t == "TicketAdd" then
+				table.insert(addedIds, event.a.id)
+			elseif event.t == "TicketAddBatch" then
+				batchCount += 1
+			end
+		end
+		table.sort(addedIds)
+		local expectedIds = { first.id, second.id }
+		table.sort(expectedIds)
+		expect(addedIds).toEqual(expectedIds)
+		expect(batchCount).toBe(0)
+		expect(warnings).toEqual({})
+	end)
+
 	it("requeues every ticket it holds for a new leader, addressed to this lobby", function()
 		local cloud, warnings = fakes.newCloud(), {}
 		local lobby = newLobby(cloud, warnings)
