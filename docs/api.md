@@ -87,8 +87,6 @@ A `Matchmaker` is a server's interface to a pool. Use it to add tickets, remove 
 
 > Requests to cancel a waiting ticket that this server added. Once the ticket is cancelled, this server runs `onTicketFailed` with `"Removed"`. If the ticket has already matched, this server runs `onMatchFound` instead.
 >
-> During the grace period after the matching deadline, this call returns without requesting cancellation. The lobby keeps waiting for the leader's result.
->
 > Throws if this server has no waiting ticket with `ticketId`, or if sending the removal fails.
 
 **Parameters**

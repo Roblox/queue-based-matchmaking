@@ -48,7 +48,7 @@ export type Leader = typeof(setmetatable(
 		results: MatchResults.MatchResults,
 		publisher: NotificationPublisher.NotificationPublisher,
 		history: MatchHistory.MatchHistory,
-		pendingFailureByTicketId: { [string]: { lobbyId: string, reason: Types.FailureReason } },
+		failuresToBroadcastByTicketId: { [string]: { lobbyId: string, reason: Types.FailureReason } },
 		isEligible: boolean,
 		lastLeaderSeenAtMs: number?,
 		stats: Types.Stats,
@@ -92,7 +92,7 @@ function Leader.new(
 		httpService = httpService,
 		dateTime = dateTime,
 		logger = logger,
-		pendingFailureByTicketId = {},
+		failuresToBroadcastByTicketId = {},
 		isEligible = false,
 		lastLeaderSeenAtMs = nil,
 		stats = {
@@ -123,7 +123,7 @@ local function bootstrapAsync(self: Leader, era: number)
 		return self.history:loadAsync()
 	end, HISTORY_LOAD_ATTEMPTS, HISTORY_LOAD_RETRY_DELAY_SECONDS)
 	self.pool = Pool.new()
-	self.pendingFailureByTicketId = {}
+	self.failuresToBroadcastByTicketId = {}
 	self.ingest:reset(history.ingestShardCount)
 	for _, ticketId in history.closedTicketIds do
 		self.pool:remove(ticketId, history.untilMs)
@@ -241,7 +241,7 @@ local function tryCommitAsync(
 	tickAtMs: number
 ): boolean
 	local cancelledTicketIds, expiredTicketIds = {}, {}
-	for ticketId, failure in self.pendingFailureByTicketId do
+	for ticketId, failure in self.failuresToBroadcastByTicketId do
 		table.insert(if failure.reason == "Expired" then expiredTicketIds else cancelledTicketIds, ticketId)
 	end
 	local written = self.results:writeAsync(era, gen, matches, cancelledTicketIds, expiredTicketIds)
@@ -260,7 +260,7 @@ local function tryCommitAsync(
 		for _, failedTicketIds in { partition.cancelled, partition.expired } do
 			for _, ticketId in failedTicketIds do
 				table.insert(closedTicketIds, ticketId)
-				lobbyIdByTicketId[ticketId] = self.pendingFailureByTicketId[ticketId].lobbyId
+				lobbyIdByTicketId[ticketId] = self.failuresToBroadcastByTicketId[ticketId].lobbyId
 			end
 		end
 	end
@@ -284,7 +284,7 @@ local function tryCommitAsync(
 		historySeconds = math.max(historySeconds, math.ceil((expiresAtMs - nowMs) / 1000))
 	end
 	for _, ticketId in closedTicketIds do
-		self.pendingFailureByTicketId[ticketId] = nil
+		self.failuresToBroadcastByTicketId[ticketId] = nil
 	end
 	local results = Utils.runAllAsync({
 		function()
@@ -303,13 +303,13 @@ local function tryCommitAsync(
 end
 
 local function removeTicket(self: Leader, removal: Types.TicketRemoval, nowMs: number)
-	if self.pool:isTombstoned(removal.r) or self.pendingFailureByTicketId[removal.r] then
+	if self.pool:isTombstoned(removal.r) or self.failuresToBroadcastByTicketId[removal.r] then
 		return
 	end
 	local removed = self.pool:remove(removal.r, removal.e)
 	-- A missing ticket can still arrive before its deadline. Afterward its match tombstone may already be gone.
 	if removal.b and (removed or nowMs < removal.e) then
-		self.pendingFailureByTicketId[removal.r] = { lobbyId = removal.o, reason = "Removed" }
+		self.failuresToBroadcastByTicketId[removal.r] = { lobbyId = removal.o, reason = "Removed" }
 	end
 end
 
@@ -334,7 +334,7 @@ local function drainChangesAsync(self: Leader, era: number, nowMs: number): numb
 		end
 	end
 	for _, expired in self.pool:expireTickets(nowMs) do
-		self.pendingFailureByTicketId[expired.ticket.id] = { lobbyId = expired.lobbyId, reason = "Expired" }
+		self.failuresToBroadcastByTicketId[expired.ticket.id] = { lobbyId = expired.lobbyId, reason = "Expired" }
 	end
 	return joins
 end
