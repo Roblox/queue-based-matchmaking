@@ -70,7 +70,7 @@ describe("MatchResults", function()
 		end
 		table.sort(expected)
 
-		local matchIds = readBack(results, results:writeAsync(1, 1, matches, {}))
+		local matchIds = readBack(results, results:writeAsync(1, 1, matches, {}, {}))
 		expect(matchIds).toEqual(expected)
 		expect(warnings).toEqual({})
 	end)
@@ -94,7 +94,7 @@ describe("MatchResults", function()
 		table.insert(expected, "match-121")
 		table.sort(expected)
 
-		local written = results:writeAsync(1, 1, matches, {})
+		local written = results:writeAsync(1, 1, matches, {}, {})
 		for _, partition in written do
 			local ticketCount = 0
 			for _, match in partition.matches do
@@ -110,26 +110,53 @@ describe("MatchResults", function()
 		local warnings = {}
 		local results = newResults(warnings)
 
-		local matchIds = readBack(results, results:writeAsync(1, 1, { newMatch(1, 40 * 1024), newMatch(2, 10) }, {}))
+		local matches = { newMatch(1, 40 * 1024), newMatch(2, 10) }
+		local matchIds = readBack(results, results:writeAsync(1, 1, matches, {}, {}))
 		expect(matchIds).toEqual({ "match-2" })
 		expect(warnings).toEqual({ "dropping match match-1: it doesn't fit in one 32KB partition" })
 	end)
 
-	it("stores cancelled ticket ids with the matches, and on their own", function()
+	it("stores cancellations and expirations with matches and on their own", function()
 		local results = newResults({})
+		local matches = { newMatch(1, 10) }
 
-		local written = results:writeAsync(1, 1, { newMatch(1, 10) }, { "cancelled" })
+		local written = results:writeAsync(1, 1, matches, { "cancelled" }, { "expired" })
 		expect(#written).toBe(1)
-		expect((results:getPartitionAsync(1, 1, 1) :: any).cancelled).toEqual({ "cancelled" })
-		expect(readBack(results, written)).toEqual({ "match-1" })
+		expect(results:getPartitionAsync(1, 1, 1)).toEqual({
+			matches = matches,
+			cancelled = { "cancelled" },
+			expired = { "expired" },
+		})
 
-		results:writeAsync(1, 2, {}, { "cancelled" })
-		expect(results:getPartitionAsync(1, 2, 1)).toEqual({ matches = {}, cancelled = { "cancelled" } })
+		results:writeAsync(1, 2, {}, { "cancelled" }, { "expired" })
+		expect(results:getPartitionAsync(1, 2, 1)).toEqual({
+			matches = {},
+			cancelled = { "cancelled" },
+			expired = { "expired" },
+		})
+	end)
+
+	it("counts expired tickets toward the partition limit", function()
+		local results = newResults({})
+		local expired = {}
+		for index = 1, 500 do
+			table.insert(expired, `ticket-{index}`)
+		end
+
+		results:writeAsync(1, 1, {}, { "cancelled" }, expired)
+		expect(results:getPartitionAsync(1, 1, 2)).toEqual({ matches = {}, cancelled = {}, expired = { "ticket-500" } })
+	end)
+
+	it("reads partitions written before leaders reported expirations", function()
+		local results = newResults({})
+		results.memoryStoreService:GetHashMap("mm_match_pool_1_1"):SetAsync("1", { m = {}, c = { "cancelled" } }, 60)
+
+		expect(results:getPartitionAsync(1, 1, 1)).toEqual({ matches = {}, cancelled = { "cancelled" }, expired = {} })
 	end)
 
 	it("returns nil for a partition that isn't stored", function()
 		local results = newResults({})
-		results:writeAsync(1, 1, { newMatch(1, 10) }, {})
+		results:writeAsync(1, 1, { newMatch(1, 10) }, {}, {})
 
 		expect(results:getPartitionAsync(1, 1, 2)).toBeNil()
 		expect(results:getPartitionAsync(1, 2, 1)).toBeNil()

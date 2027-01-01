@@ -31,6 +31,7 @@ local fakes = require(script.Parent.fakes)
 local describe = JestGlobals.describe
 local expect = JestGlobals.expect
 local it = JestGlobals.it
+local jest = JestGlobals.jest
 
 local function newLogger(warnings)
 	return {
@@ -46,7 +47,7 @@ local function newLobby(cloud, warnings)
 	local logger = newLogger(warnings)
 	local store = cloud.MemoryStoreService
 	return Lobby.new(
-		{ ticketDurationSeconds = 300 } :: any,
+		{ ticketDurationSeconds = 300, tickIntervalSeconds = 2 } :: any,
 		Ingest.new("pool", store, fakes.DateTime, logger),
 		MatchLookup.new(store),
 		{ onTicketsUpdated = function() end },
@@ -89,6 +90,14 @@ local function removalsInEra(cloud, era: number): { string }
 end
 
 describe("Lobby", function()
+	JestGlobals.beforeEach(function()
+		jest.useFakeTimers()
+	end)
+
+	JestGlobals.afterEach(function()
+		jest.useRealTimers()
+	end)
+
 	it("requeues every ticket it holds for a new leader, addressed to this lobby", function()
 		local cloud, warnings = fakes.newCloud(), {}
 		local lobby = newLobby(cloud, warnings)
@@ -178,13 +187,33 @@ describe("Lobby", function()
 		expect(removalsInEra(cloud, 1)).toEqual({ ticket.id })
 	end)
 
-	it("requeues a ticket it asked to cancel as a cancellation, and retries it like a ticket", function()
+	it("keeps waiting for the result without requesting cancellation during grace", function()
+		local cloud = fakes.newCloud()
+		local lobby = newLobby(cloud, {})
+		lobby:observeEra(1)
+		lobby.options.ticketDurationSeconds = 5
+		local ticket = lobby:addToPoolAsync({})
+		fakes.advance(6)
+
+		lobby:removeFromPoolAsync(ticket.id)
+
+		expect(lobby:hasTickets()).toBe(true)
+		expect(lobby.pendingCancellationTicketIds[ticket.id]).toBeNil()
+		expect(removalsInEra(cloud, 1)).toEqual({})
+	end)
+
+	it("retries requeues with only the tickets and cancellations still within their deadlines", function()
 		local cloud, warnings = fakes.newCloud(), {}
 		local lobby = newLobby(cloud, warnings)
 		lobby:observeIngestShardCount(1)
 		lobby:observeEra(1)
 		local cancelling, waiting = lobby:addToPoolAsync({}), lobby:addToPoolAsync({})
 		lobby:removeFromPoolAsync(cancelling.id)
+
+		lobby.options.ticketDurationSeconds = 5
+		lobby:addToPoolAsync({})
+		lobby:removeFromPoolAsync(lobby:addToPoolAsync({}).id)
+		fakes.advance(6)
 
 		-- Both of the requeue's requests fail, so the next message from the leader starts it again.
 		cloud.failNext("AddAsync", 2)

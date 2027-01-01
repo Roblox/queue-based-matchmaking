@@ -30,7 +30,7 @@ local jest = require(ReplicatedStorage.DevPackages.JestGlobals).jest
 local MAX_VALUE_BYTES = 32 * 1024
 local MAX_MESSAGE_BYTES = 1024
 local DELIVERY_SECONDS = 0.05
-local STEP_SECONDS = 0.1
+local STEP_MS = 100
 
 local fakes = {}
 
@@ -434,8 +434,10 @@ end
 
 -- Steps the clock in small increments: Jest can skip a timer when another is canceled during one long advance.
 function fakes.advance(seconds: number)
-	for _ = 1, math.ceil(seconds / STEP_SECONDS) do
-		jest.advanceTimersByTime(STEP_SECONDS * 1000)
+	-- Jest rounds each step to an engine frame, so count elapsed time instead of steps.
+	local targetMs = nowMs() + seconds * 1000
+	while nowMs() < targetMs do
+		jest.advanceTimersByTime(STEP_MS)
 	end
 end
 

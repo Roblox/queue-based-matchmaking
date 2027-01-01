@@ -186,6 +186,9 @@ function NotificationPublisher.plan(
 		for _, ticketId in partition.cancelled do
 			addPair(lobbyIdByTicketId[ticketId])
 		end
+		for _, ticketId in partition.expired do
+			addPair(lobbyIdByTicketId[ticketId])
+		end
 	end
 	for shard, pairs in pairsByShard do
 		messagesByShard[shard] = buildMessages(self, pairs, era, gen, self.lastKeyByShard[shard], ingestShardCount)
