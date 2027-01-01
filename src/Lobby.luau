@@ -28,7 +28,7 @@ local Services = require(script.Parent.Services)
 local Types = require(script.Parent.Types)
 local Utils = require(script.Parent.Utils)
 
-local EXPIRATION_CHECK_INTERVAL_SECONDS = 0.5
+local LOCAL_TIMEOUT_CHECK_INTERVAL_SECONDS = 0.5
 local TICKET_ID_BYTES = 8
 local MAX_TICKET_DATA_BYTES = 31 * 1024
 
@@ -100,8 +100,17 @@ local function nowMs(self: Lobby): number
 	return self.dateTime.now().UnixTimestampMillis
 end
 
-local function getSecondsUntilExpiration(self: Lobby, expiresAtMs: number): number?
-	local remainingMs = expiresAtMs - nowMs(self)
+local function expiresAtMs(ticket: Types.Ticket): number
+	return ticket.createdAtMs + ticket.durationSeconds * 1000
+end
+
+-- A match made before expiration may still be in flight.
+local function localTimeoutAtMs(self: Lobby, ticket: Types.Ticket): number
+	return expiresAtMs(ticket) + 2 * self.options.tickIntervalSeconds * 1000
+end
+
+local function getSecondsUntilExpiration(self: Lobby, deadlineMs: number): number?
+	local remainingMs = deadlineMs - nowMs(self)
 	if remainingMs <= 0 then
 		return nil
 	end
@@ -119,7 +128,7 @@ local function newRemoval(self: Lobby, ticket: Types.Ticket, shouldBroadcast: bo
 	return {
 		t = "TicketRemoval",
 		r = ticket.id,
-		e = ticket.createdAtMs + ticket.durationSeconds * 1000,
+		e = expiresAtMs(ticket),
 		o = self.jobId,
 		b = shouldBroadcast,
 	}
@@ -169,47 +178,42 @@ local function notifyFailed(self: Lobby, ticket: Types.Ticket, reason: Types.Fai
 	end
 end
 
-local function forgetAndNotifyFailed(self: Lobby, ticket: Types.Ticket, reason: Types.FailureReason)
-	forget(self, ticket)
-	notifyTicketsUpdated(self, {}, { ticket })
-	notifyFailed(self, ticket, reason)
-end
-
-local function expire(self: Lobby, ticket: Types.Ticket)
-	local isUnsent = self.unsentTicketIds[ticket.id]
-	forget(self, ticket)
-	if not isUnsent then
-		task.spawn(sendRemovalAsync, self, ticket, false)
+function Lobby.applyFailure(self: Lobby, ticketId: string, reason: Types.FailureReason)
+	local ticket = self.ticketById[ticketId]
+	if ticket then
+		forget(self, ticket)
+		notifyTicketsUpdated(self, {}, { ticket })
+		notifyFailed(self, ticket, reason)
 	end
-	notifyFailed(self, ticket, "Expired")
 end
 
-local function runExpirationLoopAsync(self: Lobby)
+local function runLocalTimeoutLoopAsync(self: Lobby)
 	while not self.isClosed do
-		task.wait(EXPIRATION_CHECK_INTERVAL_SECONDS)
+		task.wait(LOCAL_TIMEOUT_CHECK_INTERVAL_SECONDS)
 		local now = nowMs(self)
-		local expired = {}
+		local timedOut = {}
 		for _, ticket in self.ticketById do
-			if now >= ticket.createdAtMs + ticket.durationSeconds * 1000 then
-				table.insert(expired, ticket)
+			if now >= localTimeoutAtMs(self, ticket) then
+				forget(self, ticket)
+				table.insert(timedOut, ticket)
 			end
 		end
-		for _, ticket in expired do
-			expire(self, ticket)
-		end
-		if #expired > 0 then
-			notifyTicketsUpdated(self, {}, expired)
+		if #timedOut > 0 then
+			notifyTicketsUpdated(self, {}, timedOut)
+			for _, ticket in timedOut do
+				notifyFailed(self, ticket, "Expired")
+			end
 		end
 	end
 end
 
 -- A requeue takes as few requests as fit in 32 KB values.
-local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
+local function buildRequeueBatches(self: Lobby, now: number): { Types.TicketAddBatch }
 	local batches: { Types.TicketAddBatch } = {}
 	-- Starts full, so the first ticket opens a batch.
 	local bytes = math.huge
 	for _, ticket in self.ticketById do
-		if self.pendingCancellationTicketIds[ticket.id] then
+		if self.pendingCancellationTicketIds[ticket.id] or now >= expiresAtMs(ticket) then
 			continue
 		end
 		local ticketBytes = Utils.getJsonBytes(ticket, self.httpService) + 1
@@ -224,15 +228,17 @@ local function buildRequeueBatches(self: Lobby): { Types.TicketAddBatch }
 	return batches
 end
 
-local function buildRequeueRemovalBatches(self: Lobby): { Types.TicketRemovalBatch }
+local function buildRequeueRemovalBatches(self: Lobby, now: number): { Types.TicketRemovalBatch }
 	local latestExpiresAtMs = 0
 	for ticketId in self.pendingCancellationTicketIds do
-		local ticket = self.ticketById[ticketId]
-		latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+		latestExpiresAtMs = math.max(latestExpiresAtMs, expiresAtMs(self.ticketById[ticketId]))
 	end
 	local batches: { Types.TicketRemovalBatch } = {}
 	local bytes = math.huge
 	for ticketId in self.pendingCancellationTicketIds do
+		if now >= expiresAtMs(self.ticketById[ticketId]) then
+			continue
+		end
 		local ticketIdBytes = Utils.getJsonBytes(ticketId, self.httpService) + 1
 		if bytes + ticketIdBytes > Constants.MAX_MEMORY_STORE_VALUE_BYTES then
 			local batch: Types.TicketRemovalBatch =
@@ -248,11 +254,12 @@ end
 
 local function tryRequeueAsync(self: Lobby, era: number): boolean
 	local tasks = {}
-	for _, batch in buildRequeueBatches(self) do
+	local now = nowMs(self)
+	for _, batch in buildRequeueBatches(self, now) do
 		table.insert(tasks, function()
 			local latestExpiresAtMs = -math.huge
 			for _, ticket in batch.a do
-				latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+				latestExpiresAtMs = math.max(latestExpiresAtMs, expiresAtMs(ticket))
 			end
 			local secondsUntilExpiration = getSecondsUntilExpiration(self, latestExpiresAtMs)
 			if secondsUntilExpiration then
@@ -260,7 +267,7 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 			end
 		end)
 	end
-	for _, batch in buildRequeueRemovalBatches(self) do
+	for _, batch in buildRequeueRemovalBatches(self, now) do
 		table.insert(tasks, function()
 			local secondsUntilExpiration = getSecondsUntilExpiration(self, batch.e)
 			if secondsUntilExpiration then
@@ -340,8 +347,7 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 		self.unsentTicketIds[ticket.id] = true
 	else
 		local ok, err = pcall(function()
-			local secondsUntilExpiration =
-				getSecondsUntilExpiration(self, ticket.createdAtMs + ticket.durationSeconds * 1000)
+			local secondsUntilExpiration = getSecondsUntilExpiration(self, expiresAtMs(ticket))
 			if secondsUntilExpiration then
 				self.ingest:addAsync(era, {
 					t = "TicketAdd",
@@ -365,13 +371,15 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 	return ticket
 end
 
--- The ticket stays held until the leader answers with a cancellation or a match.
+-- Keep the ticket until the leader answers or the local fallback expires it.
 function Lobby.removeFromPoolAsync(self: Lobby, ticketId: string)
 	local ticket = self.ticketById[ticketId]
 	if ticket == nil then
 		error(`ticket {ticketId} isn't waiting on this server`, 0)
+	elseif nowMs(self) >= expiresAtMs(ticket) then
+		return
 	elseif self.unsentTicketIds[ticketId] then
-		forgetAndNotifyFailed(self, ticket, "Removed")
+		self:applyFailure(ticketId, "Removed")
 		return
 	end
 	-- Set before sending, so a requeue that starts meanwhile carries the cancellation.
@@ -435,15 +443,8 @@ function Lobby.applyMatch(self: Lobby, match: Types.Match)
 	end)
 end
 
-function Lobby.applyCancellation(self: Lobby, ticketId: string)
-	local ticket = self.ticketById[ticketId]
-	if ticket then
-		forgetAndNotifyFailed(self, ticket, "Removed")
-	end
-end
-
 function Lobby.start(self: Lobby)
-	task.spawn(runExpirationLoopAsync, self)
+	task.spawn(runLocalTimeoutLoopAsync, self)
 end
 
 -- Leaves tickets in the pool, so the game decides what to remove. The tickets stay held so removeFromPoolAsync still

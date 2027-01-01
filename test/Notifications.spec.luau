@@ -42,6 +42,8 @@ local jest = JestGlobals.jest
 
 local ERA = 1
 
+type FailedTicket = { ticketId: string, lobbyId: string, reason: Types.FailureReason }
+
 local function newLogger(warnings, infos: { string }?)
 	return {
 		Info = function(_, message)
@@ -78,13 +80,12 @@ local function newLeader(cloud, warnings)
 	)
 	local leader = {}
 	-- matches is a list of { matchId, lobbyId }, one ticket each. Each tick is followed by a heartbeat.
-	-- cancelled is a list of { ticketId, lobbyId }.
 	function leader.publishTick(
 		gen: number,
 		matches: { { matchId: string, lobbyId: string } },
-		cancelled: { { ticketId: string, lobbyId: string } }?
+		failures: { FailedTicket }?
 	)
-		local tickCancelled: { { ticketId: string, lobbyId: string } } = cancelled or {}
+		local tickFailures: { FailedTicket } = failures or {}
 		local call = fakes.spawn(function()
 			local lobbyIdByTicketId: { [string]: string }, tickMatches = {}, {}
 			for _, match in matches do
@@ -92,12 +93,12 @@ local function newLeader(cloud, warnings)
 				lobbyIdByTicketId[ticketId] = match.lobbyId
 				table.insert(tickMatches, { matchId = match.matchId, ticketIds = { ticketId }, matchData = {} })
 			end
-			local cancelledTicketIds = {}
-			for _, ticket in tickCancelled do
+			local cancelled, expired = {}, {}
+			for _, ticket in tickFailures do
 				lobbyIdByTicketId[ticket.ticketId] = ticket.lobbyId
-				table.insert(cancelledTicketIds, ticket.ticketId)
+				table.insert(if ticket.reason == "Expired" then expired else cancelled, ticket.ticketId)
 			end
-			local partitions = results:writeAsync(ERA, gen, tickMatches, cancelledTicketIds)
+			local partitions = results:writeAsync(ERA, gen, tickMatches, cancelled, expired)
 			local stats = { lobbyCount = gen, ticketCount = 0 }
 			local plan = publisher:plan(ERA, gen, partitions, lobbyIdByTicketId, 1)
 			publisher:archiveAsync(plan)
@@ -112,7 +113,10 @@ end
 
 -- A lobby server's side for lobbyId. Counts how many times each match id arrives.
 local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
-	local received = { matchIds = {} :: { [string]: number }, cancelledTicketIds = {} :: { string } }
+	local received = {
+		matchIds = {} :: { [string]: number },
+		failures = {} :: { { ticketId: string, reason: Types.FailureReason } },
+	}
 	local logger = newLogger(warnings, infos)
 	local receiver = NotificationReceiver.new(
 		"pool",
@@ -121,8 +125,8 @@ local function newReceiver(cloud, warnings, lobbyId: string, infos: { string }?)
 			onMatch = function(match)
 				received.matchIds[match.matchId] = (received.matchIds[match.matchId] or 0) + 1
 			end,
-			onCancelled = function(ticketId)
-				table.insert(received.cancelledTicketIds, ticketId)
+			onFailed = function(ticketId, reason)
+				table.insert(received.failures, { ticketId = ticketId, reason = reason })
 			end,
 			onMatchNotification = function() end,
 			onHeartbeat = function() end,
@@ -183,13 +187,20 @@ describe("Notifications", function()
 		expect(warnings).toEqual({})
 	end)
 
-	it("delivers a cancelled ticket's id to the lobby holding the ticket", function()
+	it("delivers cancellations and expirations to the lobby holding the ticket", function()
 		local cloud, warnings = fakes.newCloud(), {}
 		local received = newReceiver(cloud, warnings, "a")
+		local leader = newLeader(cloud, warnings)
 
-		newLeader(cloud, warnings).publishTick(1, {}, { { ticketId = "t", lobbyId = "a" } })
+		local removed: FailedTicket = { ticketId = "t", lobbyId = "a", reason = "Removed" }
+		local expired: FailedTicket = { ticketId = "u", lobbyId = "a", reason = "Expired" }
+		leader.publishTick(1, {}, { removed })
+		leader.publishTick(2, {}, { expired })
 
-		expect(received.cancelledTicketIds).toEqual({ "t" })
+		expect(received.failures).toEqual({
+			{ ticketId = "t", reason = "Removed" },
+			{ ticketId = "u", reason = "Expired" },
+		})
 		expect(warnings).toEqual({})
 	end)
 

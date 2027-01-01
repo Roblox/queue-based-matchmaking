@@ -148,8 +148,8 @@ local function new(registeredName: string, options: Types.Options, services: Ser
 		onMatch = function(match)
 			lobby:applyMatch(match)
 		end,
-		onCancelled = function(ticketId)
-			lobby:applyCancellation(ticketId)
+		onFailed = function(ticketId, reason)
+			lobby:applyFailure(ticketId, reason)
 		end,
 		onMatchNotification = function(notification, isNewest)
 			handleMatchNotification(matchmaker, notification, isNewest)

@@ -152,10 +152,11 @@ export type TicketRemovalBatch = {
 
 export type IngestEvent = TicketAdd | TicketAddBatch | TicketRemoval | TicketRemovalBatch
 
--- A chunk of a tick's matches and cancelled tickets that fits in one MemoryStore value.
+-- A chunk of a tick's results that fits in one MemoryStore value.
 export type Partition = {
 	matches: { Match },
 	cancelled: { string }, -- ticket ids
+	expired: { string }, -- ticket ids
 }
 
 return {}
