@@ -48,12 +48,14 @@ export type Lobby = typeof(setmetatable(
 		ticketById: { [string]: Types.Ticket },
 		-- Asked of the leader and not yet answered.
 		pendingCancellationTicketIds: { [string]: boolean },
-		-- Tickets added before the first era. The requeue sends them, so removing one sends nothing.
+		-- Tickets added before the first era. The first send uses TicketAdd, so removing one sends nothing.
 		unsentTicketIds: { [string]: boolean },
 		currentEra: number?,
 		ingestShardCount: number?,
 		requeueEra: number?,
 		shouldRequeueOnNextMessage: boolean,
+		-- Held tickets the leader has never seen. They go out as TicketAdd so they count as joins.
+		shouldSendAsJoins: boolean,
 		isClosed: boolean,
 		jobId: string,
 		httpService: HttpService,
@@ -87,6 +89,7 @@ function Lobby.new(
 		ingestShardCount = nil,
 		requeueEra = nil,
 		shouldRequeueOnNextMessage = false,
+		shouldSendAsJoins = false,
 		isClosed = false,
 		jobId = jobId,
 		httpService = httpService,
@@ -248,17 +251,37 @@ end
 
 local function tryRequeueAsync(self: Lobby, era: number): boolean
 	local tasks = {}
-	for _, batch in buildRequeueBatches(self) do
-		table.insert(tasks, function()
-			local latestExpiresAtMs = -math.huge
-			for _, ticket in batch.a do
-				latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+	-- Tickets held before this lobby heard about an era have never been counted as joins.
+	if self.shouldSendAsJoins then
+		for _, ticket in self.ticketById do
+			if self.pendingCancellationTicketIds[ticket.id] then
+				continue
 			end
-			local secondsUntilExpiration = getSecondsUntilExpiration(self, latestExpiresAtMs)
-			if secondsUntilExpiration then
-				self.ingest:addAsync(era, batch, secondsUntilExpiration, self.ingestShardCount)
-			end
-		end)
+			table.insert(tasks, function()
+				local secondsUntilExpiration =
+					getSecondsUntilExpiration(self, ticket.createdAtMs + ticket.durationSeconds * 1000)
+				if secondsUntilExpiration then
+					self.ingest:addAsync(era, {
+						t = "TicketAdd",
+						a = ticket,
+						o = self.jobId,
+					}, secondsUntilExpiration, self.ingestShardCount)
+				end
+			end)
+		end
+	else
+		for _, batch in buildRequeueBatches(self) do
+			table.insert(tasks, function()
+				local latestExpiresAtMs = -math.huge
+				for _, ticket in batch.a do
+					latestExpiresAtMs = math.max(latestExpiresAtMs, ticket.createdAtMs + ticket.durationSeconds * 1000)
+				end
+				local secondsUntilExpiration = getSecondsUntilExpiration(self, latestExpiresAtMs)
+				if secondsUntilExpiration then
+					self.ingest:addAsync(era, batch, secondsUntilExpiration, self.ingestShardCount)
+				end
+			end)
+		end
 	end
 	for _, batch in buildRequeueRemovalBatches(self) do
 		table.insert(tasks, function()
@@ -275,8 +298,11 @@ local function tryRequeueAsync(self: Lobby, era: number): boolean
 			self.logger:Warn(`failed to requeue tickets in era {era}: {result.result}`)
 		end
 	end
-	if ok and #tasks > 0 then
-		self.logger:Info(`requeued tickets in {#tasks} requests for era {era}`)
+	if ok then
+		self.shouldSendAsJoins = false
+		if #tasks > 0 then
+			self.logger:Info(`requeued tickets in {#tasks} requests for era {era}`)
+		end
 	end
 	return ok
 end
@@ -303,6 +329,10 @@ end
 function Lobby.observeEra(self: Lobby, era: number)
 	local currentEra = self.currentEra
 	if currentEra == nil or era > currentEra then
+		-- Tickets held before the first era have never been sent, so they count as joins.
+		if currentEra == nil and next(self.ticketById) ~= nil then
+			self.shouldSendAsJoins = true
+		end
 		self.currentEra = era
 		table.clear(self.unsentTicketIds)
 		if next(self.ticketById) ~= nil then
@@ -334,7 +364,7 @@ local function createTicketAsync(self: Lobby, data: { [string]: any }): Types.Ti
 	})
 	self.ticketById[ticket.id] = ticket
 
-	-- With no era yet, the ticket is sent by the requeue when the first era is observed.
+	-- With no era yet, the ticket is sent as TicketAdd when the first era is observed.
 	local era = self.currentEra
 	if era == nil then
 		self.unsentTicketIds[ticket.id] = true

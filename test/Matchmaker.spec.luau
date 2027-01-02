@@ -281,6 +281,49 @@ describe("Matchmaker across servers", function()
 		expect(a.failed[1].reason).toBe("Expired")
 	end)
 
+	it("counts tickets held before the first era, and does not recount a later requeue", function()
+		local cloud = fakes.newCloud()
+		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
+		a.register(never)
+		b.register(never)
+
+		addTicket(a)
+		addTicket(a)
+
+		local peakEnqueueRate = 0
+		for _ = 1, 30 do
+			fakes.advance(1)
+			local stats = a.matchmaker:getStats()
+			if stats and stats.ticketsEnqueuedPerSecond then
+				peakEnqueueRate = math.max(peakEnqueueRate, stats.ticketsEnqueuedPerSecond)
+			end
+		end
+		local stats = a.matchmaker:getStats()
+		expect(stats ~= nil).toBe(true)
+		expect(stats.ticketCount).toBe(2)
+		expect(peakEnqueueRate).toBeGreaterThan(0)
+
+		a.shutdown()
+		fakes.advance(5)
+		expect(b.matchmaker.leader.isLeader).toBe(true)
+
+		local sawFilledPool, peakAfterRequeue = false, 0
+		for _ = 1, 30 do
+			fakes.advance(1)
+			stats = b.matchmaker:getStats()
+			if stats and stats.ticketCount == 2 then
+				sawFilledPool = true
+				if stats.ticketsEnqueuedPerSecond then
+					peakAfterRequeue = math.max(peakAfterRequeue, stats.ticketsEnqueuedPerSecond)
+				end
+			end
+		end
+		expect(sawFilledPool).toBe(true)
+		expect(peakAfterRequeue).toBe(0)
+		expect(a.warnings).toEqual({})
+		expect(b.warnings).toEqual({})
+	end)
+
 	it("logs the stats to analytics on the leader's heartbeats only", function()
 		local cloud = fakes.newCloud()
 		local a, b = fakes.newServer(cloud, "a"), fakes.newServer(cloud, "b")
